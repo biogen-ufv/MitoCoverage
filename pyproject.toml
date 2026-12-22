@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mitocoverage"
+version = "0.1.0"
+description = "Cobertura, NUMTs e heteroplasmia de mitogenomas a partir de reads do SRA"
+requires-python = ">=3.9"
+dependencies = ["pysam", "pandas", "numpy", "scipy", "matplotlib", "openpyxl"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+mitocoverage = "mitocoverage.cli:main"
+
+[tool.setuptools]
+packages = ["mitocoverage"]

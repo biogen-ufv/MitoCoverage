@@ -1,0 +1,90 @@
+<tool id="mitocoverage" name="MitoCoverage" version="0.1.0" profile="22.05">
+    <description>Cobertura de mitogenomas pelas reads do SRA, NUMTs e heteroplasmia</description>
+    <requirements>
+        <!-- ambiente único pré-criado: /tool_deps/_conda/envs/__mitocoverage_deps@1.0
+             (python 3.10, pysam, pandas, scipy, matplotlib, openpyxl, minimap2, samtools, blast, sra-tools) -->
+        <requirement type="package" version="1.0">mitocoverage_deps</requirement>
+    </requirements>
+    <command detect_errors="exit_code"><![CDATA[
+        PYTHONPATH='$__tool_directory__' python3 -B -m mitocoverage
+            --fasta '$genomes'
+            --table '$table'
+            -o out
+            --threads \${GALAXY_SLOTS:-4}
+            --max-reads $max_reads
+            --platform '$platform'
+            #if $nuclear:
+                --nuclear '$nuclear'
+            #end if
+            #if $adv.min_depth:
+                --min-depth $adv.min_depth
+            #end if
+            #if $adv.min_maf:
+                --min-maf $adv.min_maf
+            #end if
+            #if $adv.error_rate:
+                --error-rate $adv.error_rate
+            #end if
+            #if $no_species_check:
+                --no-species-check
+            #end if
+            --zip
+        && cp out/report.html '$report'
+        && cp out/summary.tsv '$summary'
+        && cp out/heteroplasmy_sites.tsv '$sites'
+        && cp out/numt_candidates.tsv '$numts'
+        && cp out/coverage_windows.tsv '$windows'
+        && cp out/details.zip '$details'
+    ]]></command>
+    <inputs>
+        <param name="genomes" type="data" format="fasta" label="Multifasta com os mitogenomas"
+               help="Um genoma circular completo por sequência. O cabeçalho deve conter o nome da espécie, ou o id/acessão listado na planilha."/>
+        <param name="table" type="data" format="csv,tabular,txt,xlsx" label="Planilha (CSV, TSV ou Excel)"
+               help="Duas colunas: nome da espécie (como no cabeçalho do FASTA) e acesso SRA (SRR/ERR/DRR). Vários SRAs por espécie: uma linha cada, ou separados por ';'."/>
+        <param name="max_reads" type="integer" min="0" value="5000000" label="Máximo de reads (spots) baixadas por SRA"
+               help="0 = biblioteca inteira. Bibliotecas WGS têm 0,1-1% de reads mitocondriais, então 5 milhões costumam dar centenas de x."/>
+        <param name="platform" type="select" label="Tipo de reads">
+            <option value="auto" selected="true">Detectar automaticamente (ENA / comprimento das reads)</option>
+            <option value="short">Curtas (Illumina/BGI)</option>
+            <option value="hifi">Longas de alta acurácia (PacBio HiFi)</option>
+            <option value="ont">Longas ruidosas (Nanopore)</option>
+        </param>
+        <param name="nuclear" type="data" format="fasta" optional="true" label="Genoma nuclear (opcional)"
+               help="Se fornecido, os NUMTs são localizados também por BLAST do mitogenoma contra o genoma nuclear."/>
+        <param name="no_species_check" type="boolean" truevalue="true" falsevalue="" checked="false"
+               label="Não conferir a espécie registrada no SRA" help="Por padrão a espécie da biblioteca (ENA) é comparada com a planilha e o FASTA e a divergência é anotada."/>
+        <section name="adv" title="Parâmetros avançados" expanded="false">
+            <param name="min_depth" type="integer" min="1" optional="true" label="Profundidade mínima para chamar heteroplasmia" help="Padrão: 100 (curtas), 30 (HiFi), 50 (ONT)."/>
+            <param name="min_maf" type="float" min="0.001" max="0.5" optional="true" label="Frequência mínima do alelo menor" help="Padrão: 0,02 (curtas), 0,05 (HiFi), 0,15 (ONT)."/>
+            <param name="error_rate" type="float" min="0.0001" max="0.2" optional="true" label="Taxa de erro de sequenciamento (teste binomial)" help="Padrão: 0,004 (curtas), 0,003 (HiFi), 0,04 (ONT)."/>
+        </section>
+    </inputs>
+    <outputs>
+        <data name="report" format="html" label="MitoCoverage: relatório"/>
+        <data name="summary" format="tabular" label="MitoCoverage: resumo por genoma"/>
+        <data name="sites" format="tabular" label="MitoCoverage: sítios heteroplásmicos / NUMT"/>
+        <data name="numts" format="tabular" label="MitoCoverage: evidências de NUMT"/>
+        <data name="windows" format="tabular" label="MitoCoverage: cobertura e divergência por janela"/>
+        <data name="details" format="zip" label="MitoCoverage: figuras e profundidade por posição"/>
+    </outputs>
+    <help><![CDATA[
+**MitoCoverage** mede a cobertura de mitogenomas já montados usando as reads da biblioteca de origem (SRA) e procura
+NUMTs e heteroplasmia.
+
+**Entradas**: multifasta de mitogenomas e planilha com *espécie* + *SRA*.
+
+**Etapas**
+
+1. Casa cada espécie ao seu genoma, confere se a espécie registrada no SRA bate (OK / MESMO_GENERO / DIVERGENTE; só anota) e baixa as reads (ENA por streaming; sra-tools como alternativa).
+2. Mapeia (minimap2; preset por plataforma) em referência circular: o início é duplicado ao fim e as posições são
+   dobradas, de modo que reads sobre a junção contam.
+3. **Cobertura**: média, mediana, CV, % ≥1x/10x/30x/100x, lacunas, reads sobre a junção circular.
+4. **Heteroplasmia**: sítios com alelo menor acima do erro (binomial, FDR 1%), nas duas fitas, fora de homopolímeros.
+5. **NUMTs**: variantes de baixa frequência cujos alelos alternativos aparecem nas mesmas reads (haplótipo parálogo),
+   janelas com excesso de reads divergentes, clipagens recorrentes e, opcionalmente, BLAST contra o genoma nuclear.
+
+**Limitações**: sem genoma nuclear, NUMTs recentes (<2% de divergência) são indistinguíveis de heteroplasmia;
+com reads ONT a heteroplasmia só é confiável em frequências altas; sítios em NUMT muito abundante (>20%) saem como
+*haplótipo ligado*, que também pode ser heteroplasmia haplotípica real.
+    ]]></help>
+</tool>
