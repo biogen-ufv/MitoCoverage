@@ -5,9 +5,12 @@ import gzip
 import logging
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -15,6 +18,7 @@ from typing import List, Optional
 log = logging.getLogger("mitocoverage")
 ENA = "https://www.ebi.ac.uk/ena/portal/api/filereport"
 RETRIES = 3
+MIN_RATE = 50 * 1024          # bytes/s abaixo disto por 30 s: derruba a conexão e retoma com Range
 
 
 class FetchError(RuntimeError):
@@ -29,6 +33,7 @@ class Reads:
     paired: bool
     n_spots: Optional[int] = None
     source: str = ""
+    total_spots: Optional[int] = None     # reads da biblioteca inteira (ENA), se conhecido
 
 
 def _open_url(url: str, timeout=60):
@@ -73,49 +78,122 @@ def normalize_platform(platform: str, model: str = "") -> str:
     return "UNKNOWN"
 
 
-def _stream(url: str, dest: Path, max_reads: Optional[int]) -> int:
+_CONN = threading.BoundedSemaphore(4)       # no máx. 4 conexões simultâneas ao ENA, qualquer que seja o paralelismo
+
+
+def _ranged_download(url: str, dest: Path, nbytes: int, tries: int = 10) -> None:
+    """Baixa os primeiros `nbytes` bytes de `url` em `dest`, retomando com Range depois de qualquer queda.
+    Um .gz truncado ainda decodifica até onde chegou, então o prefixo basta para pegar as N primeiras reads."""
+    attempt = 0
+    while True:
+        pos = dest.stat().st_size if dest.exists() else 0
+        if pos >= nbytes:
+            return
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "mitocoverage", "Range": f"bytes={pos}-{nbytes - 1}"})
+            with _CONN, urllib.request.urlopen(req, timeout=30) as r:
+                if pos and r.status != 206:           # servidor ignorou o Range: recomeça do zero
+                    pos = 0
+                mark, mark_pos = time.monotonic(), pos
+                with open(dest, "ab" if pos else "wb") as out:
+                    while pos < nbytes:
+                        chunk = r.read(1 << 16)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        pos += len(chunk)
+                        now = time.monotonic()
+                        if now - mark >= 30:           # vigia: o ENA às vezes "goteja" bytes sem nunca cair
+                            if (pos - mark_pos) / (now - mark) < MIN_RATE:
+                                raise OSError(f"download lento demais ({(pos - mark_pos) / (now - mark) / 1024:.0f} KB/s)")
+                            mark, mark_pos = now, pos
+            if pos >= nbytes or (dest.stat().st_size and r.headers.get("Content-Range", "").endswith("/" + str(pos))):
+                return
+            raise OSError("conexão encerrada antes do fim do trecho")
+        except Exception:
+            attempt += 1
+            if attempt > tries:
+                raise
+            time.sleep(min(90, 5 * 2 ** attempt))     # recusas do ENA duram minutos: recuo exponencial até 90 s     # ENA recusa conexões quando é muito exigido: espera e retoma
+
+
+def _records(path: Path):
+    """Registros FASTQ completos de um .gz possivelmente truncado (para no último registro íntegro)."""
+    with open(path, "rb") as raw, gzip.GzipFile(fileobj=raw) as gz:
+        try:
+            while True:
+                rec = [gz.readline() for _ in range(4)]
+                if not rec[3].endswith(b"\n"):
+                    return
+                yield rec
+        except (EOFError, OSError, zlib.error):
+            return
+
+
+def _write_reads(srcs: List[Path], outs: List[Path], max_reads: Optional[int]) -> int:
+    """Copia as primeiras `max_reads` reads; com pares, só pares completos (mesmo número nos dois arquivos)."""
     n = 0
-    with _open_url(url) as resp, gzip.GzipFile(fileobj=resp) as gz, gzip.open(dest, "wb", compresslevel=1) as out:
-        while True:
-            rec = [gz.readline() for _ in range(4)]
-            if not rec[0] or not rec[3]:
-                break
-            out.writelines(rec)
+    fhs = [gzip.open(o, "wb", compresslevel=1) for o in outs]
+    try:
+        for recs in zip(*[_records(sp) for sp in srcs]):
+            for fh, rec in zip(fhs, recs):
+                fh.writelines(rec)
             n += 1
             if max_reads and n >= max_reads:
                 break
+    finally:
+        for fh in fhs:
+            fh.close()
     return n
 
 
 def fetch_ena(acc: str, dest: Path, max_reads: Optional[int]) -> Reads:
     meta = ena_metadata(acc)
     urls = [u for u in meta.get("fastq_ftp", "").split(";") if u]
+    sizes = [int(x) for x in meta.get("fastq_bytes", "").split(";") if x.isdigit()]
     if not urls:
         raise FetchError(f"{acc}: sem FASTQ no ENA")
+    if len(sizes) != len(urls):
+        sizes = [0] * len(urls)
     platform = normalize_platform(meta.get("instrument_platform", ""), meta.get("instrument_model", ""))
-    paired = sorted(u for u in urls if u.endswith(("_1.fastq.gz", "_2.fastq.gz")))
-    if len(paired) == 2:
-        urls, is_paired = paired, True
+    pairs = sorted((u, z) for u, z in zip(urls, sizes) if u.endswith(("_1.fastq.gz", "_2.fastq.gz")))
+    if len(pairs) == 2:
+        chosen, is_paired = pairs, True
     else:
-        urls = [u for u in urls if not u.endswith("_2.fastq.gz")][:1] or urls[:1]
+        chosen = [(u, z) for u, z in zip(urls, sizes) if not u.endswith("_2.fastq.gz")][:1] or [(urls[0], sizes[0])]
         is_paired = False
-    files, counts = [], []
-    for i, u in enumerate(urls, 1):
-        out = dest / f"{acc}_{i}.fastq.gz"
-        for attempt in range(1, RETRIES + 1):
-            try:
-                log.info("%s: baixando %s (%s) do ENA", acc, Path(u).name,
-                         f"primeiras {max_reads} reads" if max_reads else "completo")
-                counts.append(_stream("https://" + u, out, max_reads))
-                break
-            except Exception as exc:       # rede instável: tenta de novo
-                if attempt == RETRIES:
-                    raise FetchError(f"{acc}: falha no ENA: {exc}") from exc
-                time.sleep(5 * attempt)
-        files.append(out)
-    if is_paired and counts[0] != counts[1]:
-        raise FetchError(f"{acc}: R1/R2 com números de reads diferentes ({counts[0]} vs {counts[1]})")
-    return Reads(acc, files, platform, is_paired, counts[0], "ENA")
+    total_reads = int(meta["read_count"]) if meta.get("read_count", "").isdigit() else 0
+    parts = [dest / f"{acc}_{i}.part.gz" for i in range(1, len(chosen) + 1)]
+    files = [dest / f"{acc}_{i}.fastq.gz" for i in range(1, len(chosen) + 1)]
+
+    def target(size: int, grow: float) -> int:
+        """Bytes do .gz que cobrem `max_reads` reads (com folga); o arquivo todo se não houver limite."""
+        if not max_reads:
+            return size or (1 << 40)
+        if not size:
+            return int(max_reads * 120 * grow)
+        frac = min(1.0, max_reads / total_reads) if total_reads else 1.0
+        return min(size, int(size * frac * 1.15 * grow) + (1 << 20))
+
+    n = 0
+    for grow in (1.0, 1.6, 2.6, 4.0):
+        log.info("%s: baixando %d arquivo(s) do ENA (%s)", acc, len(chosen),
+                 f"primeiras {max_reads} reads" if max_reads else "completo")
+        try:
+            with ThreadPoolExecutor(len(chosen)) as ex:
+                list(ex.map(lambda t: _ranged_download(("https://" + t[0][0]), t[1], target(t[0][1], grow)),
+                            list(zip(chosen, parts))))
+        except Exception as exc:
+            raise FetchError(f"{acc}: falha no ENA: {exc}") from exc
+        n = _write_reads(parts, files, max_reads)
+        done_all = all(not z or p.stat().st_size >= z for (_, z), p in zip(chosen, parts))
+        if not max_reads or n >= max_reads or done_all:
+            break
+    for p in parts:
+        p.unlink(missing_ok=True)
+    if n == 0:
+        raise FetchError(f"{acc}: nenhuma read legível vinda do ENA")
+    return Reads(acc, files, platform, is_paired, n, "ENA", total_reads or None)
 
 
 def fetch_sratools(acc: str, dest: Path, max_reads: Optional[int]) -> Reads:

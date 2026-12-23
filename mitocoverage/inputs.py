@@ -162,6 +162,24 @@ def match_genome(species: str, genomes: List[Genome]) -> Optional[Genome]:
     return best
 
 
+def _base_key(text: str) -> str:
+    """Nome sem sufixos de réplica: acessos SRA e letras soltas (Genus_species_B_SRR123 -> genus species)."""
+    toks = [t for t in _norm(text).split() if not SRA_RE.match(t) and len(t) > 1]
+    return " ".join(toks)
+
+
+def match_genome_loose(species: str, genomes: List[Genome]) -> Tuple[Optional[Genome], str]:
+    """Plano B quando o nome exato não casa: compara o nome-base. Só vale se exatamente UM genoma tem esse
+    nome-base (senão é ambíguo e a linha é ignorada, com aviso)."""
+    key = _base_key(species)
+    if not key or len(key.split()) < 2:
+        return None, ""
+    hits = [g for g in genomes if _base_key(g.header) == key or _base_key(g.name) == key]
+    if len(hits) == 1:
+        return hits[0], "casado pelo nome-base (sufixo de réplica/acesso ignorado)"
+    return None, f"{len(hits)} genomas com o nome-base '{key}'" if hits else ""
+
+
 def safe_label(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", s).strip("_") or "sample"
 
@@ -172,14 +190,19 @@ def build_jobs(fasta, table) -> Tuple[List[Job], List[str]]:
     pairs = read_pairs(table, warnings)
     for species, sra in pairs:
         g = match_genome(species, genomes)
+        note = ""
         if g is None:
-            warnings.append(f"'{species}' ({sra}): nenhum genoma do multifasta casa com este nome — ignorado")
-            continue
+            g, note = match_genome_loose(species, genomes)
+            if g is None:
+                why = f" (ambíguo: {note})" if note else ""
+                warnings.append(f"'{species}' ({sra}): nenhum genoma do multifasta casa com este nome{why} — ignorado")
+                continue
+            warnings.append(f"'{species}' ({sra}): {note} → genoma '{g.name}'")
         label = safe_label(f"{species}_{sra}")
         if label in used:
             continue
         used.add(label)
-        jobs.append(Job(species, sra, g, label))
+        jobs.append(Job(species, sra, g, label, [note] if note else []))
     matched = {id(j.genome) for j in jobs}
     for g in genomes:
         if id(g) not in matched:

@@ -10,6 +10,8 @@ Python + pysam/minimap2/samtools; empacotado como ferramenta Galaxy (`galaxy/mit
 - `--table`: CSV/TSV/XLSX com *espécie* e *SRA* (colunas detectadas pelo conteúdo/cabeçalho; vários SRAs por linha separados por `;`).
 - `--reads-dir`: usa `<SRA>_1.fastq.gz`/`_2.fastq.gz`/`<SRA>.fastq.gz` locais em vez de baixar.
 - `--max-reads` (padrão 5 milhões de spots), `--platform auto|short|hifi|ont`.
+- `--prefetch N` (padrão 3): bibliotecas baixadas em paralelo, à frente da análise. Os downloads do ENA são retomáveis (Range) e abandonam conexões lentas.
+- `--escalate-below X`: se a profundidade média ficar abaixo de X× e a biblioteca tiver mais reads, baixa 4× mais (até `--escalate-max`) e refaz só essa amostra.
 
 Conferência de espécie: o nome registrado no SRA (ENA) é comparado com a planilha e o cabeçalho do FASTA (`OK`, `MESMO_GENERO`, `DIVERGENTE`, `SEM_INFO`); só anota, não descarta (`--no-species-check` desliga).
 

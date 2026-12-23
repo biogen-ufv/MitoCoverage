@@ -75,3 +75,69 @@ def test_species_check():
     assert inputs.species_check("Homo sapiens", "Danio rerio", h)[0] == "DIVERGENTE"
     assert inputs.species_check("human gut metagenome", "Danio rerio", h)[0] == "DIVERGENTE"
     assert inputs.species_check(None, "Danio rerio", h)[0] == "SEM_INFO"
+
+
+def test_loose_matching_only_when_unambiguous(tmp_path):
+    fa = tmp_path / "g.fa"
+    fa.write_text(">Entelurus_aequoreus\nACGT\n>Syngnathus_floridae_B\nACGT\n>Syngnathus_floridae_C\nACGT\n"
+                  ">Corythoichthys_intestinalis\nACGT\n")
+    t = tmp_path / "t.tsv"
+    t.write_text("sp\tsra\nEntelurus_aequoreus_A\tSRR100001\nCorythoichthys_intestinalis_SRR34960512\tSRR34960512\n"
+                 "Syngnathus_floridae_D\tSRR100002\nSyngnathus_floridae_B\tSRR100003\nNada_aqui\tSRR100004\n")
+    jobs, warns = inputs.build_jobs(fa, t)
+    got = {j.sra: j.genome.name for j in jobs}
+    assert got == {"SRR100001": "Entelurus_aequoreus", "SRR34960512": "Corythoichthys_intestinalis",
+                   "SRR100003": "Syngnathus_floridae_B"}                        # D é ambíguo (B e C): ignorado
+    assert any("Syngnathus_floridae_D" in w and "ambíguo" in w for w in warns)
+    assert any("nome-base" in w and "Entelurus_aequoreus_A" in w for w in warns)
+
+
+def test_download_resumes_and_survives_truncation(tmp_path, monkeypatch):
+    import gzip
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from mitocoverage import fetch
+
+    fq = "".join(f"@r{i}\nACGTACGTAC\n+\nIIIIIIIIII\n" for i in range(5000)).encode()
+    gz = gzip.compress(fq)
+    state = {"first": True, "ranges": []}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            lo, _, hi = self.headers["Range"].split("=")[1].partition("-")
+            lo, hi = int(lo), min(int(hi), len(gz) - 1)
+            state["ranges"].append(lo)
+            body = gz[lo:hi + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {lo}-{hi}/{len(gz)}")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if state["first"]:                       # primeira conexão cai no meio do trecho
+                state["first"] = False
+                self.wfile.write(body[: len(body) // 3])
+                self.wfile.flush()
+                self.connection.close()
+                return
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        part = tmp_path / "a.part.gz"
+        monkeypatch.setattr(fetch.time, "sleep", lambda s: None)      # sem esperar o recuo do retry
+        fetch._ranged_download(f"http://127.0.0.1:{srv.server_port}/x.gz", part, len(gz))
+        assert part.read_bytes() == gz and len(state["ranges"]) >= 2 and state["ranges"][1] > 0   # retomou do ponto da queda
+        # prefixo truncado do .gz: devolve só registros íntegros e respeita o limite pedido
+        cut = tmp_path / "cut.gz"
+        cut.write_bytes(gz[: len(gz) // 2])
+        out = tmp_path / "o.fastq.gz"
+        n = fetch._write_reads([cut], [out], 100000)
+        assert 0 < n < 5000
+        assert gzip.open(out, "rt").read().count("\n") == 4 * n
+        n2 = fetch._write_reads([cut], [tmp_path / "p.fastq.gz"], 100)
+        assert n2 == 100
+    finally:
+        srv.shutdown()

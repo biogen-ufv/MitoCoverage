@@ -311,7 +311,7 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
     res.numt = numt_regions(res.windows)
     res.breakpoints = clip_breakpoints(reads, depth, L)
     res.blast = nuclear_blast
-    res.gaps = pd.DataFrame([(a + 1, b, b - a) for a, b in _runs(depth < max(1, prm["min_depth"] // 10), 1)],
+    res.gaps = pd.DataFrame([(a + 1, b, b - a) for a, b in _runs(depth < max(1, prm["min_depth"] // 10), 20)],
                             columns=["start", "end", "length"])
     cs = coverage_stats(depth)
     n_reads = len(reads)
@@ -331,14 +331,27 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
         "numt_blocks": ";".join(f"{g[0]}-{g[-1]}" for g in groups if len(g) >= 3),
         "median_divergence": round(float(reads["div"].median()), 5) if n_reads else None,
     })
-    cs["status"] = grade(cs)
+    cs["status"], cs["status_reason"] = grade(cs)
     res.summary = cs
     return res
 
 
-def grade(s: dict) -> str:
-    if s["mean_depth"] < 10 or s["pct_ge10"] < 90:
-        return "FALHA"
-    if s["mean_depth"] < 30 or s["pct_ge10"] < 99 or s["n_gaps"] or not s["circular_support"] or s["n_consensus_mismatch"] > 5:
-        return "ATENCAO"
-    return "OK"
+def grade(s: dict):
+    """(status, motivos): FALHA = cobertura insuficiente; ATENCAO = algum ponto fraco; OK = nenhum."""
+    fail, warn = [], []
+    if s["mean_depth"] < 10:
+        fail.append(f"profundidade média {s['mean_depth']:.1f}x (<10x)")
+    if s["pct_ge10"] < 90:
+        fail.append(f"só {s['pct_ge10']:.1f}% do genoma com ≥10x (<90%)")
+    if s["mean_depth"] < 30 and not fail:
+        warn.append(f"profundidade média {s['mean_depth']:.1f}x (<30x)")
+    if s["pct_ge10"] < 99 and not fail:
+        warn.append(f"{s['pct_ge10']:.1f}% do genoma com ≥10x (<99%)")
+    if s["n_gaps"]:
+        warn.append(f"{s['n_gaps']} lacuna(s) ≥20 pb com cobertura baixa ({s['gap_bp']} pb)")
+    if not s["circular_support"]:
+        warn.append("sem reads sobre a junção circular")
+    if s["n_consensus_mismatch"] > 5:
+        warn.append(f"{s['n_consensus_mismatch']} sítios em que as reads discordam do genoma")
+    status = "FALHA" if fail else ("ATENCAO" if warn else "OK")
+    return status, "; ".join(fail + warn)

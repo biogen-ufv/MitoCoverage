@@ -1,4 +1,4 @@
-<tool id="mitocoverage" name="MitoCoverage" version="0.2.0" profile="22.05">
+<tool id="mitocoverage" name="MitoCoverage" version="0.3.0" profile="22.05">
     <description>Cobertura de mitogenomas pelas reads do SRA, NUMTs e heteroplasmia</description>
     <requirements>
         <!-- ambiente único pré-criado: /tool_deps/_conda/envs/__mitocoverage_deps@1.0
@@ -13,6 +13,10 @@
             --threads \${GALAXY_SLOTS:-4}
             --max-reads $max_reads
             --platform '$platform'
+            --prefetch $prefetch
+            #if $escalate_below:
+                --escalate-below $escalate_below
+            #end if
             #if $nuclear:
                 --nuclear '$nuclear'
             #end if
@@ -44,6 +48,10 @@
                help="Duas colunas: nome da espécie (como no cabeçalho do FASTA) e acesso SRA (SRR/ERR/DRR). Vários SRAs por espécie: uma linha cada, ou separados por ';'."/>
         <param name="max_reads" type="integer" min="0" value="5000000" label="Máximo de reads (spots) baixadas por SRA"
                help="0 = biblioteca inteira. Bibliotecas WGS têm 0,1-1% de reads mitocondriais, então 5 milhões costumam dar centenas de x."/>
+        <param name="prefetch" type="integer" min="1" max="6" value="3" label="Downloads simultâneos"
+               help="Quantas bibliotecas são baixadas ao mesmo tempo, à frente da análise. O download costuma ser a etapa mais lenta; valores altos podem fazer o ENA recusar conexões."/>
+        <param name="escalate_below" type="integer" min="0" value="0" label="Baixar mais reads se a profundidade média ficar abaixo de (x)"
+               help="0 = desligado. Se uma biblioteca truncada ficar abaixo desta profundidade média, baixa 4 vezes mais reads (até 40 milhões) e refaz a análise só dessa amostra."/>
         <param name="platform" type="select" label="Tipo de reads">
             <option value="auto" selected="true">Detectar automaticamente (ENA / comprimento das reads)</option>
             <option value="short">Curtas (Illumina/BGI)</option>

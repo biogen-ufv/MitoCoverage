@@ -59,6 +59,8 @@ def build(out: Path, summary_df, samples, overview_png, warnings, errors, versio
         parts.append(f"<p class='note'>{html.escape(s['genome'])} · {sm['length']} pb · reads {s['platform']} "
                      f"({s['n_reads']} lidas) · alinhador: {html.escape(s['aligner'])} · perfil: {sm['profile']} · "
                      f"reads sobre a junção circular: {sm['junction_reads']}</p>")
+        if sm.get("status_reason"):
+            parts.append(f"<p class='note'><b>Motivo do status {sm['status']}:</b> {html.escape(str(sm['status_reason']))}</p>")
         if sm["species_check"] in ("DIVERGENTE", "MESMO_GENERO"):
             parts.append(f"<p class='warn'>⚠ espécie {sm['species_check']}: {html.escape(sm['species_note'])}. "
                          "Verifique se o SRA é o da montagem (sinonímia taxonômica também gera divergência).</p>")

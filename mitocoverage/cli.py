@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -25,6 +26,10 @@ def parse_args(argv=None):
     p.add_argument("--nuclear", help="(opcional) genoma nuclear em FASTA, para BLAST de NUMTs")
     p.add_argument("--reads-dir", help="(opcional) pasta com <SRA>_1.fastq.gz/_2.fastq.gz ou <SRA>.fastq.gz; evita download")
     p.add_argument("--max-reads", type=int, default=5_000_000, help="máx. de reads (spots) baixadas por SRA; 0 = todas")
+    p.add_argument("--prefetch", type=int, default=3, help="amostras baixadas em paralelo enquanto a anterior é analisada")
+    p.add_argument("--escalate-below", type=float, default=0,
+                   help="se a profundidade média ficar abaixo disto (x) e a biblioteca tiver mais reads, baixa 4x mais e refaz (0 = desligado)")
+    p.add_argument("--escalate-max", type=int, default=40_000_000, help="teto de reads ao escalar")
     p.add_argument("--platform", choices=["auto", "short", "hifi", "ont"], default="auto")
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--min-depth", type=int, help="profundidade mínima para chamar heteroplasmia")
@@ -41,29 +46,43 @@ EXTRA_STATS = ["p5_depth", "p95_depth", "pct_ge5x", "pct_ge20x", "pct_ge50x", "f
                "n_low_regions", "low_region_bp", "min_window_mean", "min_window_start", "gc_depth_r"]
 
 
-def run_job(job, a, work: Path, out: Path, nuclear: Path | None):
+def run_job(job, a, work: Path, out: Path, nuclear: Path | None, reads_future):
     wd = work / job.label
     wd.mkdir(parents=True, exist_ok=True)
     lib_name, lib_taxid = (None, None) if a.no_species_check else fetch.library_species(job.sra)
     sp_status, sp_note = inputs.species_check(lib_name, job.species, job.genome.header)
     if sp_status in ("DIVERGENTE", "MESMO_GENERO"):
         log.warning("%s: espécie %s — %s", job.sra, sp_status, sp_note)
-    reads = fetch.get_reads(job.sra, wd, a.max_reads or None, Path(a.reads_dir) if a.reads_dir else None)
-    rclass = a.platform if a.platform != "auto" else mapping.read_class(reads.platform, reads.files)
-    mean_len, max_len = mapping.sniff_reads(reads.files[0])
+    reads = reads_future.result()
+    cap = a.max_reads or None
     L = len(job.genome.seq)
-    pad = mapping.pad_length(L, rclass, max_len)
-    ref = wd / "ref_padded.fa"
-    mapping.write_padded_ref(job.genome.seq, "mito", pad, ref)
-    bam = wd / "aln.bam"
-    aligner = mapping.map_reads(ref, reads.files, rclass, bam, a.threads)
-    blast = None
-    if nuclear:
+    while True:
+        rclass = a.platform if a.platform != "auto" else mapping.read_class(reads.platform, reads.files)
+        mean_len, max_len = mapping.sniff_reads(reads.files[0])
+        pad = mapping.pad_length(L, rclass, max_len)
+        ref = wd / "ref_padded.fa"
+        mapping.write_padded_ref(job.genome.seq, "mito", pad, ref)
+        bam = wd / "aln.bam"
+        aligner = mapping.map_reads(ref, reads.files, rclass, bam, a.threads)
+        res = analysis.analyze(bam, "mito", job.genome.seq, pad, rclass, None,
+                               dict(min_depth=a.min_depth, min_maf=a.min_maf, err=a.error_rate))
+        # profundidade baixa com a biblioteca truncada: baixa mais reads e refaz (só se pedido)
+        truncated = (cap and reads.n_spots and reads.n_spots >= cap and reads.source != "local"
+                     and (reads.total_spots is None or reads.total_spots > reads.n_spots))   # há mais reads a baixar
+        if a.escalate_below and res.summary["mean_depth"] < a.escalate_below and truncated and cap < a.escalate_max:
+            cap = min(cap * 4, a.escalate_max)
+            log.info("%s: profundidade média %.1fx < %.0fx; baixando até %d reads", job.sra, res.summary["mean_depth"],
+                     a.escalate_below, cap)
+            for f in reads.files:
+                f.unlink(missing_ok=True)
+            reads = fetch.get_reads(job.sra, wd, cap, None)
+            continue
+        break
+    if nuclear:                                   # BLAST uma vez, na versão final da análise
         single = wd / "mito.fa"
         single.write_text(f">mito\n{job.genome.seq}\n")
-        blast = analysis.blast_numts(single, nuclear)
-    res = analysis.analyze(bam, "mito", job.genome.seq, pad, rclass, blast,
-                           dict(min_depth=a.min_depth, min_maf=a.min_maf, err=a.error_rate))
+        res.blast = analysis.blast_numts(single, nuclear)
+        res.summary["n_numt_blast"] = len(res.blast)
     sd = out / "per_sample" / job.label
     sd.mkdir(parents=True, exist_ok=True)
     plots.coverage_fig(res, f"{job.species} ({job.sra})", sd / "coverage.png")
@@ -110,18 +129,32 @@ def main(argv=None) -> int:
     work = out / "work" if a.keep_work else Path(tempfile.mkdtemp(prefix="mitocoverage_"))
     nuclear = Path(a.nuclear) if a.nuclear else None
     samples, errors = [], []
+    reads_dir = Path(a.reads_dir) if a.reads_dir else None
+    # os downloads (gargalo: rede/ENA) correm em paralelo, à frente da análise, que segue em ordem
+    pool = ThreadPoolExecutor(max(1, a.prefetch))
+    futures = {}
+
+    def prefetch(k):
+        if k < len(jobs) and k not in futures:
+            j = jobs[k]
+            futures[k] = pool.submit(fetch.get_reads, j.sra, work / j.label, a.max_reads or None, reads_dir)
+
+    for k in range(max(1, a.prefetch)):
+        prefetch(k)
     for i, job in enumerate(jobs, 1):
+        prefetch(i - 1 + max(1, a.prefetch))
         log.info("[%d/%d] %s (%s)", i, len(jobs), job.species, job.sra)
         try:
-            samples.append(run_job(job, a, work, out, nuclear))
+            samples.append(run_job(job, a, work, out, nuclear, futures.pop(i - 1)))
         except Exception as exc:     # uma biblioteca com problema não derruba as demais
             log.exception("falha em %s", job.label)
             errors.append(f"{job.species} ({job.sra}): {exc}")
         if not a.keep_work:
             shutil.rmtree(work / job.label, ignore_errors=True)
+    pool.shutdown(wait=False)
     if not a.keep_work:
         shutil.rmtree(work, ignore_errors=True)
-    cols = ["label", "species", "sra", "genome", "library_species", "species_check", "status", "platform", "aligner", "length", "mean_depth", "median_depth",
+    cols = ["label", "species", "sra", "genome", "library_species", "species_check", "status", "status_reason", "platform", "aligner", "length", "mean_depth", "median_depth",
             "sd_depth", "min_depth", "max_depth", "cv", "pct_ge1", "pct_ge10", "pct_ge30", "pct_ge100", "uniformity_0.2x",
             "junction_reads", "circular_support", "n_gaps", "gap_bp", "n_alignments", "median_divergence",
             "n_heteroplasmy", "n_numt_sites", "n_linked_haplotype", "n_artifact_sites", "n_consensus_mismatch", "n_numt_regions_reads",
