@@ -17,7 +17,7 @@ img{max-width:100%}.note{color:#555;font-size:.85em}.warn{color:#9a3412}"""
 EXPLAIN = """<p class="note"><b>How to read this.</b> Coverage: base counts per position after mapping the library reads
 onto the circular mitogenome (duplicated reference, folded back, so reads across the start/end junction count).
 <b>Heteroplasmy</b>: sites whose minor allele is significantly above the sequencing error (binomial test, 1% FDR),
-on both strands and outside homopolymers. <b>NUMT suspect</b>: low-frequency sites whose alternative alleles appear
+on both strands and outside homopolymers. <b>Possible mixture</b>: 8 or more sites at 10-50% minor-allele frequency are not heteroplasmy but the second haplotype of a mixed sample (two individuals, contamination, index hopping). <b>NUMT suspect</b>: low-frequency sites whose alternative alleles appear
 <i>on the same reads</i> (&ge;3 linked sites), the signature of a divergent nuclear copy that also maps to the mitogenome;
 windows with an excess of divergent reads, recurrent clipping points and (if a nuclear genome is given) BLAST hits
 strengthen the evidence. Without the nuclear genome, very recent NUMTs (&lt;2% divergence) cannot be told apart from heteroplasmy.</p>"""
@@ -38,6 +38,10 @@ def table(df, max_rows=60) -> str:
     return f"<table><tr>{head}</tr>{body}</table>{more}"
 
 
+def res_spikes(s):
+    return s["res"].spikes
+
+
 def build(out: Path, summary_df, samples, overview_png, warnings, errors, version):
     parts = [f"<!doctype html><html><head><meta charset='utf-8'><title>MitoCoverage</title><style>{CSS}</style></head><body>",
              f"<h1>MitoCoverage - coverage, NUMTs and heteroplasmy of mitogenomes <small>v{version}</small></h1>", EXPLAIN]
@@ -47,7 +51,7 @@ def build(out: Path, summary_df, samples, overview_png, warnings, errors, versio
         parts.append(f'<p class="warn">✖ {html.escape(e)}</p>')
     if len(summary_df):
         cols = ["label", "status", "species_check", "library_species", "platform", "length", "mean_depth", "median_depth", "pct_ge10", "pct_ge100", "cv",
-                "junction_reads", "n_gaps", "n_heteroplasmy", "n_numt_sites", "n_numt_blast", "n_consensus_mismatch"]
+                "junction_reads", "n_gaps", "n_spikes", "n_heteroplasmy", "n_possible_mixture", "n_numt_sites", "n_numt_blast", "n_consensus_mismatch"]
         rows = "".join(
             "<tr>" + "".join(
                 f'<td class="{r["status"]}">{html.escape(str(r[c]))}</td>' if c == "status" else f"<td>{html.escape(str(r[c]))}</td>"
@@ -63,6 +67,17 @@ def build(out: Path, summary_df, samples, overview_png, warnings, errors, versio
                      f"reads across the circular junction: {sm['junction_reads']}</p>")
         if sm.get("status_reason"):
             parts.append(f"<p class='note'><b>Reason for status {sm['status']}:</b> {html.escape(str(sm['status_reason']))}</p>")
+        if sm["n_spikes"]:
+            parts.append(f"<p class='warn'>⚠ Depth spike: {sm['spike_bp']} bp at up to {sm['spike_max_fold']:.0f}x the median depth"
+                         + (f" matching the <b>{html.escape(sm['spike_adapter'])}</b> adapter (an adapter inside the assembly: trim it)"
+                            if sm["spike_adapter"] else " (high-copy repeat, contaminant or assembly artifact)")
+                         + f". Mean depth {sm['mean_depth']:.0f}x is inflated; median {sm['median_depth']:.0f}x, "
+                           f"mean without the spike {sm['mean_depth_no_spike']:.1f}x.</p>"
+                         + table(res_spikes(s), 10))
+        if sm["n_possible_mixture"]:
+            parts.append(f"<p class='warn'>⚠ Possible mixture or contamination: {sm['n_possible_mixture']} sites at 10-50% minor-allele "
+                         f"frequency (median {100 * sm['mixture_maf_median']:.0f}%), spread over the genome. The assembly is the major "
+                         "haplotype; these sites are not reported as heteroplasmy.</p>")
         if sm["species_check"] in ("MISMATCH", "SAME_GENUS"):
             parts.append(f"<p class='warn'>⚠ species {sm['species_check']}: {html.escape(sm['species_note'])}. "
                          "Check that the SRA run is the one the genome was assembled from (taxonomic synonymy also causes mismatches).</p>")

@@ -6,7 +6,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-C = {"cov": "#2f6f9f", "het": "#d1495b", "numt": "#edae49", "art": "#9aa0a6", "ok": "#3a8f5c", "low": "#c44536"}
+C = {"mix": "#1d7874", "cov": "#2f6f9f", "het": "#d1495b", "numt": "#edae49", "art": "#9aa0a6", "ok": "#3a8f5c", "low": "#c44536"}
 plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "figure.dpi": 110})
 
 
@@ -27,13 +27,17 @@ def coverage_fig(res, title, path):
                ha="right", fontsize=8)
     for _, r in res.gaps.iterrows():
         ax[0].axvspan(r.start, r.end, color=C["low"], alpha=.35, lw=0)
+    for _, r in res.spikes.iterrows():                      # depth spikes: dark red band + label
+        ax[0].axvspan(r.start - 15, r.end + 15, color="#7a0019", alpha=.45, lw=0)
+        ax[0].annotate(f"spike {r.fold_over_median:.0f}x" + (f" ({r.adapter})" if r.adapter else ""), (r.start, ax[0].get_ylim()[1]),
+                       xytext=(4, -12), textcoords="offset points", fontsize=7, color="#7a0019")
     ax[0].set_ylabel("depth (log)" if wide else "depth")
     ax[0].set_title(title, loc="left", fontweight="bold")
     # trilha de eventos
     a = ax[1]
     a.set_ylim(0, 3); a.set_yticks([0.5, 1.5, 2.5]); a.set_yticklabels(["breakpoints", "NUMT", "heteropl."])
     if not res.sites.empty:
-        for cls, y, col in (("HETEROPLASMY", 2.5, C["het"]), ("NUMT_SUSPECT", 1.5, C["numt"])):
+        for cls, y, col in (("HETEROPLASMY", 2.5, C["het"]), ("POSSIBLE_MIXTURE", 2.5, C["mix"]), ("NUMT_SUSPECT", 1.5, C["numt"])):
             s = res.sites[res.sites["class"] == cls]
             a.vlines(s.pos, y - .4, y + .4, color=col, lw=1.2)
     for _, r in res.numt.iterrows():
@@ -56,6 +60,7 @@ def hetero_fig(res, title, path):
     L = len(res.depth)
     for cls, col, lab in (("HETEROPLASMY", C["het"], "heteroplasmy"), ("NUMT_SUSPECT", C["numt"], "NUMT suspect"),
                           ("LINKED_HAPLOTYPE", "#6d597a", "linked haplotype"),
+                          ("POSSIBLE_MIXTURE", C["mix"], "possible mixture"),
                           ("ARTIFACT", C["art"], "artifact/noise")):
         t = s[s["class"] == cls] if not s.empty else s
         if len(t):

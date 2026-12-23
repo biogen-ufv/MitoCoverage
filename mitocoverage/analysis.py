@@ -20,6 +20,15 @@ PROFILES = {   # parameters per read class
 }
 
 
+SPIKE_FOLD = 20            # a region with depth > SPIKE_FOLD x median is a "depth spike"
+MIXTURE_MIN_SITES = 8      # >= this many sites at 10-50% minor-allele frequency: possible mixture/contamination
+MIXTURE_MAF = (0.10, 0.50)
+ADAPTERS = {               # known library adapters (a genome should never contain them)
+    "Illumina TruSeq": "AGATCGGAAGAGC", "Nextera": "CTGTCTCTTATACACATCT",
+    "Illumina small RNA": "TGGAATTCTCGGGTGCCAAGG", "BGI/MGI": "AAGTCGGAGGCCAAGCGGTC",
+}
+
+
 @dataclass
 class Result:
     summary: dict = field(default_factory=dict)
@@ -30,6 +39,7 @@ class Result:
     breakpoints: pd.DataFrame = None
     blast: Optional[pd.DataFrame] = None
     gaps: pd.DataFrame = None
+    spikes: pd.DataFrame = None       # regions with depth >> median (repeats, adapters, contamination)
 
 
 def fold(a: np.ndarray, L: int) -> np.ndarray:
@@ -58,6 +68,33 @@ def _runs(mask: np.ndarray, min_len: int = 1):
     d = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
     ini, fim = np.where(d == 1)[0], np.where(d == -1)[0]
     return [(int(a), int(b)) for a, b in zip(ini, fim) if b - a >= min_len]
+
+
+def _revcomp(s: str) -> str:
+    return s[::-1].translate(str.maketrans("ACGT", "TGCA"))
+
+
+def depth_spikes(depth: np.ndarray, seq: str) -> pd.DataFrame:
+    """Regions whose depth exceeds SPIKE_FOLD x the median. Typical causes: an adapter that ended up inside the
+    assembly (adapter-dimer reads pile onto it), a high-copy repeat or a contaminant. Known adapters are named."""
+    cols = ["start", "end", "length", "max_depth", "fold_over_median", "adapter"]
+    med = float(np.median(depth))
+    if med <= 0:
+        return pd.DataFrame(columns=cols)
+    runs = _runs(depth > SPIKE_FOLD * med, 1)
+    merged: list = []
+    for a, b in runs:                         # join runs separated by <= 10 bp
+        if merged and a - merged[-1][1] <= 10:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    rows = []
+    for a, b in merged:
+        ctx = seq[max(0, a - 20):b + 20].upper()
+        names = [n for n, ad in ADAPTERS.items() if ad in ctx or _revcomp(ad) in ctx]
+        mx = int(depth[a:b].max())
+        rows.append((a + 1, b, b - a, mx, round(mx / med, 1), "+".join(names)))
+    return pd.DataFrame(rows, columns=cols)
 
 
 def coverage_stats(depth: np.ndarray) -> dict:
@@ -273,6 +310,12 @@ def classify(sites: pd.DataFrame, block_sizes: dict, numt_min_block=3, numt_max_
         else:
             cls.append("HETEROPLASMY")
     sites["class"] = cls
+    # Many sites at 10-50% frequency are not heteroplasmy: they are the second haplotype of a mixed
+    # sample (two individuals, contamination, index hopping). NUMTs (low frequency) are left alone.
+    lo, hi = MIXTURE_MAF
+    cand = sites["class"].isin(["HETEROPLASMY", "LINKED_HAPLOTYPE"]) & sites.maf.between(lo, hi)
+    if cand.sum() >= MIXTURE_MIN_SITES:
+        sites.loc[cand, "class"] = "POSSIBLE_MIXTURE"
     return sites
 
 
@@ -311,12 +354,19 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
     res.numt = numt_regions(res.windows)
     res.breakpoints = clip_breakpoints(reads, depth, L)
     res.blast = nuclear_blast
+    res.spikes = depth_spikes(depth, seq)
     res.gaps = pd.DataFrame([(a + 1, b, b - a) for a, b in _runs(depth < max(1, prm["min_depth"] // 10), 20)],
                             columns=["start", "end", "length"])
     cs = coverage_stats(depth)
     n_reads = len(reads)
     junction = int(reads.spans_junction.sum()) if n_reads else 0
     counts_cls = res.sites["class"].value_counts().to_dict() if not res.sites.empty else {}
+    mixture = set(res.sites.loc[res.sites["class"] == "POSSIBLE_MIXTURE", "pos"]) if not res.sites.empty else set()
+    if len(res.spikes):
+        idx = np.concatenate([np.arange(a - 1, b) for a, b in zip(res.spikes.start, res.spikes.end)])
+        mean_no_spike = round(float(np.delete(depth, idx).mean()), 2)
+    else:
+        mean_no_spike = None
     cs.update({
         "profile": rclass, "n_alignments": n_reads, "junction_reads": junction,
         "circular_support": junction >= 3,
@@ -325,10 +375,17 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
         "n_numt_sites": int(counts_cls.get("NUMT_SUSPECT", 0)),
         "n_linked_haplotype": int(counts_cls.get("LINKED_HAPLOTYPE", 0)),
         "n_artifact_sites": int(counts_cls.get("ARTIFACT", 0)),
+        "n_possible_mixture": int(counts_cls.get("POSSIBLE_MIXTURE", 0)),
+        "mixture_maf_median": (round(float(res.sites.loc[res.sites["class"] == "POSSIBLE_MIXTURE", "maf"].median()), 3)
+                               if counts_cls.get("POSSIBLE_MIXTURE") else None),
+        "n_spikes": len(res.spikes), "spike_bp": int(res.spikes.length.sum()) if len(res.spikes) else 0,
+        "spike_max_fold": float(res.spikes.fold_over_median.max()) if len(res.spikes) else 0.0,
+        "spike_adapter": "+".join(sorted({a for x in res.spikes.adapter for a in x.split("+") if a})) if len(res.spikes) else "",
+        "mean_depth_no_spike": mean_no_spike,
         "n_numt_regions_reads": len(res.numt), "n_breakpoints": len(res.breakpoints),
         "n_numt_blast": 0 if nuclear_blast is None else len(nuclear_blast),
         "n_consensus_mismatch": int(((res.sites.consensus_mismatch) & (res.sites["class"] != "ARTIFACT")).sum()) if not res.sites.empty else 0,
-        "numt_blocks": ";".join(f"{g[0]}-{g[-1]}" for g in groups if len(g) >= 3),
+        "numt_blocks": ";".join(f"{g[0]}-{g[-1]}" for g in groups if len(g) >= 3 and not mixture.issuperset(g)),
         "median_divergence": round(float(reads["div"].median()), 5) if n_reads else None,
     })
     cs["status"], cs["status_reason"] = grade(cs)
@@ -339,16 +396,24 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
 def grade(s: dict):
     """(status, reasons): FAIL = insufficient coverage; WARNING = some weak point; OK = none."""
     fail, warn = [], []
-    if s["mean_depth"] < 10:
-        fail.append(f"mean depth {s['mean_depth']:.1f}x (<10x)")
+    md = s.get("mean_depth_no_spike") or s["mean_depth"]          # a spike must not hide low real coverage
+    if md < 10:
+        fail.append(f"mean depth {md:.1f}x (<10x)")
     if s["pct_ge10"] < 90:
         fail.append(f"only {s['pct_ge10']:.1f}% of the genome at >=10x (<90%)")
-    if s["mean_depth"] < 30 and not fail:
-        warn.append(f"mean depth {s['mean_depth']:.1f}x (<30x)")
+    if md < 30 and not fail:
+        warn.append(f"mean depth {md:.1f}x (<30x)")
     if s["pct_ge10"] < 99 and not fail:
         warn.append(f"{s['pct_ge10']:.1f}% of the genome at >=10x (<99%)")
     if s["n_gaps"]:
         warn.append(f"{s['n_gaps']} low-coverage gap(s) of >=20 bp ({s['gap_bp']} bp)")
+    if s["n_spikes"]:
+        ad = f" matching {s['spike_adapter']} adapter" if s["spike_adapter"] else ""
+        warn.append(f"depth spike: {s['spike_bp']} bp at up to {s['spike_max_fold']:.0f}x the median{ad}; "
+                    f"the mean depth ({s['mean_depth']:.0f}x) is inflated (median {s['median_depth']:.0f}x)")
+    if s["n_possible_mixture"]:
+        warn.append(f"possible mixture/contamination: {s['n_possible_mixture']} sites at 10-50% minor-allele "
+                    f"frequency (median {100 * s['mixture_maf_median']:.0f}%)")
     if not s["circular_support"]:
         warn.append("no reads spanning the circular junction")
     if s["n_consensus_mismatch"] > 5:

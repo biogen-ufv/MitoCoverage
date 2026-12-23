@@ -160,11 +160,14 @@ def main(argv=None) -> int:
             "sd_depth", "min_depth", "max_depth", "cv", "pct_ge1", "pct_ge10", "pct_ge30", "pct_ge100", "uniformity_0.2x",
             "junction_reads", "circular_support", "n_gaps", "gap_bp", "n_alignments", "median_divergence",
             "n_heteroplasmy", "n_numt_sites", "n_linked_haplotype", "n_artifact_sites", "n_consensus_mismatch", "n_numt_regions_reads",
-            "n_breakpoints", "n_numt_blast", "numt_blocks"] + EXTRA_STATS
+            "n_breakpoints", "n_numt_blast", "numt_blocks", "n_possible_mixture", "mixture_maf_median", "n_spikes",
+            "spike_bp", "spike_max_fold", "spike_adapter", "mean_depth_no_spike"] + EXTRA_STATS
     summ = pd.DataFrame([s["summary"] for s in samples]).reindex(columns=cols)
     summ.to_csv(out / "summary.tsv", sep="\t", index=False)
     coverage_stats.write_tsv(out / "coverage_stats.tsv", [
         {"sample": s["summary"]["label"], "contig": s["genome"], **s["cst"]} for s in samples])
+    pd.concat([s["res"].spikes.assign(sample=s["summary"]["label"]) for s in samples] or [pd.DataFrame()],
+              ignore_index=True).to_csv(out / "depth_spikes.tsv", sep="\t", index=False)
     sites = pd.concat([s["res"].sites.assign(sample=s["summary"]["label"]) for s in samples if len(s["res"].sites)] or
                       [pd.DataFrame()], ignore_index=True)
     sites.to_csv(out / "heteroplasmy_sites.tsv", sep="\t", index=False)

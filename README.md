@@ -39,7 +39,12 @@ Outputs: `report.html`, `summary.tsv`, `coverage_stats.tsv`, `heteroplasmy_sites
 5. NUMTs: (i) blocks of >=3 linked low-frequency variants on the same reads, (ii) windows with an excess of divergent reads
    (NM/aligned length), (iii) recurrent clipping, (iv) BLAST against the nuclear genome, if given.
 
-Site classes: `HETEROPLASMY`, `NUMT_SUSPECT` (linked block, minor-allele frequency <= 20%), `LINKED_HAPLOTYPE` (linked
+Depth spikes (regions >20x the median depth: an adapter inside the assembly, high-copy repeats) are listed in
+`depth_spikes.tsv`, flagged in the status, and the mean depth is also reported without them (`mean_depth_no_spike`).
+Eight or more sites at 10-50% minor-allele frequency are classed `POSSIBLE_MIXTURE` (second haplotype of a mixed sample
+or contamination) instead of heteroplasmy.
+
+Site classes: `HETEROPLASMY`, `POSSIBLE_MIXTURE`, `NUMT_SUSPECT` (linked block, minor-allele frequency <= 20%), `LINKED_HAPLOTYPE` (linked
 block at higher frequency), `ARTIFACT` (not significant, strand bias, homopolymer).
 
 ## Limitations

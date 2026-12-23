@@ -141,3 +141,38 @@ def test_download_resumes_and_survives_truncation(tmp_path, monkeypatch):
         assert n2 == 100
     finally:
         srv.shutdown()
+
+
+def test_depth_spike_detects_adapter_and_inflated_mean():
+    import numpy as np
+    from mitocoverage import analysis
+    rng = np.random.default_rng(0)
+    seq = "".join(rng.choice(list("ACGT"), 3000))
+    seq = seq[:1000] + "AGATCGGAAGAGCACACGTCTGAACTCCAGTCAC" + seq[1034:]
+    depth = np.full(3000, 30)
+    depth[1000:1034] = 100000
+    sp = analysis.depth_spikes(depth, seq)
+    assert len(sp) == 1 and sp.adapter[0] == "Illumina TruSeq" and sp.start[0] == 1001 and sp.length[0] == 34
+    assert len(analysis.depth_spikes(np.full(3000, 30), seq)) == 0
+
+
+def test_mixture_not_called_heteroplasmy():
+    import pandas as pd
+    from mitocoverage import analysis
+    def sites(mafs):
+        return pd.DataFrame({"pos": range(100, 100 + 50 * len(mafs), 50), "maf": mafs, "filters": [""] * len(mafs)})
+    mixed = analysis.classify(sites([0.3] * 10), {})
+    assert set(mixed["class"]) == {"POSSIBLE_MIXTURE"}
+    few = analysis.classify(sites([0.3] * 3), {})
+    assert set(few["class"]) == {"HETEROPLASMY"}
+    low = analysis.classify(sites([0.03] * 10), {})
+    assert set(low["class"]) == {"HETEROPLASMY"}
+
+
+def test_grade_uses_depth_without_spike():
+    from mitocoverage import analysis
+    base = dict(mean_depth=7000, median_depth=8, mean_depth_no_spike=8.0, pct_ge10=95, n_gaps=0, gap_bp=0, n_spikes=1,
+                spike_bp=60, spike_max_fold=900, spike_adapter="Illumina TruSeq", n_possible_mixture=0, mixture_maf_median=None,
+                circular_support=True, n_consensus_mismatch=0)
+    st, why = analysis.grade(base)
+    assert st == "FAIL" and "depth spike" in why and "TruSeq" in why
