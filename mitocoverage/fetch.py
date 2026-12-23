@@ -1,4 +1,4 @@
-"""Obtenção das reads: pasta local -> ENA (streaming parcial) -> sra-tools."""
+"""Getting the reads: local folder -> NCBI SRA (sra-tools) -> ENA (resumable HTTPS)."""
 from __future__ import annotations
 
 import csv
@@ -22,7 +22,7 @@ from typing import List, Optional
 log = logging.getLogger("mitocoverage")
 ENA = "https://www.ebi.ac.uk/ena/portal/api/filereport"
 RETRIES = 3
-MIN_RATE = 50 * 1024          # bytes/s abaixo disto por 30 s: derruba a conexão e retoma com Range
+MIN_RATE = 50 * 1024          # bytes/s: below this for 30 s the connection is dropped and resumed with a Range request
 
 
 class FetchError(RuntimeError):
@@ -53,7 +53,7 @@ def ena_metadata(acc: str) -> dict:
     with _open_url(f"{ENA}?{q}") as r:
         lines = r.read().decode().strip().splitlines()
     if len(lines) < 2:
-        raise FetchError(f"{acc}: não encontrado no ENA")
+        raise FetchError(f"{acc}: not found in ENA")
     return dict(zip(lines[0].split("\t"), lines[1].split("\t")))
 
 
@@ -62,8 +62,8 @@ NCBI_RUNINFO = "https://trace.ncbi.nlm.nih.gov/Traces/sra-db-be/runinfo"
 
 @lru_cache(maxsize=None)
 def run_info(acc: str) -> dict:
-    """Metadados da corrida: NCBI SRA RunInfo primeiro (mesma fonte dos downloads), ENA como reserva.
-    Chaves: platform, model, layout, spots, scientific_name, tax_id. Vazio se nenhuma fonte responder."""
+    """Run metadata: NCBI SRA RunInfo first (same source as the downloads), ENA as fallback.
+    Keys: platform, model, layout, spots, scientific_name, tax_id. Empty if no source answers."""
     for attempt in range(2):
         try:
             with _open_url(f"{NCBI_RUNINFO}?{urllib.parse.urlencode({'acc': acc})}", timeout=30) as r:
@@ -76,9 +76,9 @@ def run_info(acc: str) -> dict:
                         "spots": int(spots) if spots.isdigit() else None,
                         "scientific_name": (row.get("ScientificName") or "").strip() or None,
                         "tax_id": (row.get("TaxID") or "").strip() or None}
-            break                                      # NCBI respondeu, mas não conhece a corrida
+            break                                      # NCBI answered but does not know the run
         except Exception as exc:
-            log.warning("%s: NCBI RunInfo indisponível (%s)", acc, exc)
+            log.warning("%s: NCBI RunInfo unavailable (%s)", acc, exc)
             time.sleep(3)
     try:
         m = ena_metadata(acc)
@@ -87,12 +87,12 @@ def run_info(acc: str) -> dict:
                 "spots": int(m["read_count"]) if m.get("read_count", "").isdigit() else None,
                 "scientific_name": m.get("scientific_name") or None, "tax_id": m.get("tax_id") or None}
     except Exception as exc:
-        log.warning("%s: não consegui os metadados da corrida (%s)", acc, exc)
+        log.warning("%s: could not get the run metadata (%s)", acc, exc)
         return {}
 
 
 def library_species(acc: str):
-    """(nome científico, tax_id) registrados no SRA para a corrida; (None, None) se indisponível."""
+    """(scientific name, tax_id) registered in the SRA for the run; (None, None) if unavailable."""
     m = run_info(acc)
     return m.get("scientific_name"), m.get("tax_id")
 
@@ -108,12 +108,12 @@ def normalize_platform(platform: str, model: str = "") -> str:
     return "UNKNOWN"
 
 
-_CONN = threading.BoundedSemaphore(4)       # no máx. 4 conexões simultâneas ao ENA, qualquer que seja o paralelismo
+_CONN = threading.BoundedSemaphore(4)       # at most 4 simultaneous connections to ENA, whatever the parallelism
 
 
 def _ranged_download(url: str, dest: Path, nbytes: int, tries: int = 10) -> None:
-    """Baixa os primeiros `nbytes` bytes de `url` em `dest`, retomando com Range depois de qualquer queda.
-    Um .gz truncado ainda decodifica até onde chegou, então o prefixo basta para pegar as N primeiras reads."""
+    """Download the first `nbytes` bytes of `url` into `dest`, resuming with Range after any drop.
+    A truncated .gz still decodes as far as it got, so a prefix is enough to get the first N reads."""
     attempt = 0
     while True:
         pos = dest.stat().st_size if dest.exists() else 0
@@ -122,7 +122,7 @@ def _ranged_download(url: str, dest: Path, nbytes: int, tries: int = 10) -> None
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "mitocoverage", "Range": f"bytes={pos}-{nbytes - 1}"})
             with _CONN, urllib.request.urlopen(req, timeout=30) as r:
-                if pos and r.status != 206:           # servidor ignorou o Range: recomeça do zero
+                if pos and r.status != 206:           # server ignored Range: start over
                     pos = 0
                 mark, mark_pos = time.monotonic(), pos
                 with open(dest, "ab" if pos else "wb") as out:
@@ -133,22 +133,22 @@ def _ranged_download(url: str, dest: Path, nbytes: int, tries: int = 10) -> None
                         out.write(chunk)
                         pos += len(chunk)
                         now = time.monotonic()
-                        if now - mark >= 30:           # vigia: o ENA às vezes "goteja" bytes sem nunca cair
+                        if now - mark >= 30:           # watchdog: ENA sometimes trickles bytes without ever dropping
                             if (pos - mark_pos) / (now - mark) < MIN_RATE:
-                                raise OSError(f"download lento demais ({(pos - mark_pos) / (now - mark) / 1024:.0f} KB/s)")
+                                raise OSError(f"download too slow ({(pos - mark_pos) / (now - mark) / 1024:.0f} KB/s)")
                             mark, mark_pos = now, pos
             if pos >= nbytes or (dest.stat().st_size and r.headers.get("Content-Range", "").endswith("/" + str(pos))):
                 return
-            raise OSError("conexão encerrada antes do fim do trecho")
+            raise OSError("connection closed before the end of the range")
         except Exception:
             attempt += 1
             if attempt > tries:
                 raise
-            time.sleep(min(90, 5 * 2 ** attempt))     # recusas do ENA duram minutos: recuo exponencial até 90 s     # ENA recusa conexões quando é muito exigido: espera e retoma
+            time.sleep(min(90, 5 * 2 ** attempt))     # ENA refusals last minutes: exponential back-off up to 90 s
 
 
 def _records(path: Path):
-    """Registros FASTQ completos de um .gz possivelmente truncado (para no último registro íntegro)."""
+    """Complete FASTQ records of a possibly truncated .gz (stops at the last intact record)."""
     with open(path, "rb") as raw, gzip.GzipFile(fileobj=raw) as gz:
         try:
             while True:
@@ -161,7 +161,7 @@ def _records(path: Path):
 
 
 def _write_reads(srcs: List[Path], outs: List[Path], max_reads: Optional[int]) -> int:
-    """Copia as primeiras `max_reads` reads; com pares, só pares completos (mesmo número nos dois arquivos)."""
+    """Copy the first `max_reads` reads; for pairs, only complete pairs (same count in both files)."""
     n = 0
     fhs = [gzip.open(o, "wb", compresslevel=1) for o in outs]
     try:
@@ -182,7 +182,7 @@ def fetch_ena(acc: str, dest: Path, max_reads: Optional[int]) -> Reads:
     urls = [u for u in meta.get("fastq_ftp", "").split(";") if u]
     sizes = [int(x) for x in meta.get("fastq_bytes", "").split(";") if x.isdigit()]
     if not urls:
-        raise FetchError(f"{acc}: sem FASTQ no ENA")
+        raise FetchError(f"{acc}: no FASTQ in ENA")
     if len(sizes) != len(urls):
         sizes = [0] * len(urls)
     platform = normalize_platform(meta.get("instrument_platform", ""), meta.get("instrument_model", ""))
@@ -197,7 +197,7 @@ def fetch_ena(acc: str, dest: Path, max_reads: Optional[int]) -> Reads:
     files = [dest / f"{acc}_{i}.fastq.gz" for i in range(1, len(chosen) + 1)]
 
     def target(size: int, grow: float) -> int:
-        """Bytes do .gz que cobrem `max_reads` reads (com folga); o arquivo todo se não houver limite."""
+        """Bytes of the .gz that cover `max_reads` reads (with margin); the whole file if there is no limit."""
         if not max_reads:
             return size or (1 << 40)
         if not size:
@@ -207,14 +207,14 @@ def fetch_ena(acc: str, dest: Path, max_reads: Optional[int]) -> Reads:
 
     n = 0
     for grow in (1.0, 1.6, 2.6, 4.0):
-        log.info("%s: baixando %d arquivo(s) do ENA (%s)", acc, len(chosen),
-                 f"primeiras {max_reads} reads" if max_reads else "completo")
+        log.info("%s: downloading %d file(s) from ENA (%s)", acc, len(chosen),
+                 f"first {max_reads} reads" if max_reads else "whole run")
         try:
             with ThreadPoolExecutor(len(chosen)) as ex:
                 list(ex.map(lambda t: _ranged_download(("https://" + t[0][0]), t[1], target(t[0][1], grow)),
                             list(zip(chosen, parts))))
         except Exception as exc:
-            raise FetchError(f"{acc}: falha no ENA: {exc}") from exc
+            raise FetchError(f"{acc}: ENA failure: {exc}") from exc
         n = _write_reads(parts, files, max_reads)
         done_all = all(not z or p.stat().st_size >= z for (_, z), p in zip(chosen, parts))
         if not max_reads or n >= max_reads or done_all:
@@ -222,16 +222,16 @@ def fetch_ena(acc: str, dest: Path, max_reads: Optional[int]) -> Reads:
     for p in parts:
         p.unlink(missing_ok=True)
     if n == 0:
-        raise FetchError(f"{acc}: nenhuma read legível vinda do ENA")
+        raise FetchError(f"{acc}: no readable reads from ENA")
     return Reads(acc, files, platform, is_paired, n, "ENA", total_reads or None)
 
 
 def fetch_sratools(acc: str, dest: Path, max_reads: Optional[int], tries: int = 3) -> Reads:
-    """NCBI SRA via sra-tools: fastq-dump -X para as primeiras N reads; fasterq-dump para a corrida inteira.
-    Devolve FASTQ puro (lido uma vez e apagado: recomprimir seria uma passada inteira à toa)."""
+    """NCBI SRA via sra-tools: fastq-dump -X for the first N reads; fasterq-dump for the whole run.
+    Returns plain FASTQ (read once and deleted: recompressing would be a whole pass for nothing)."""
     tool = shutil.which("fastq-dump") if max_reads else (shutil.which("fasterq-dump") or shutil.which("fastq-dump"))
     if not tool:
-        raise FetchError(f"{acc}: sra-tools não instalado")
+        raise FetchError(f"{acc}: sra-tools is not installed")
     name = Path(tool).name
     info = run_info(acc)
     err = ""
@@ -244,18 +244,18 @@ def fetch_sratools(acc: str, dest: Path, max_reads: Optional[int], tries: int = 
             cmd += ["-X", str(max_reads)]
         elif name == "fasterq-dump":
             cmd += ["-t", str(tmp)]
-        log.info("%s: baixando do NCBI SRA com %s (%s, tentativa %d/%d)", acc, name,
-                 f"primeiras {max_reads} reads" if max_reads else "corrida inteira", attempt, tries)
+        log.info("%s: downloading from NCBI SRA with %s (%s, attempt %d/%d)", acc, name,
+                 f"first {max_reads} reads" if max_reads else "whole run", attempt, tries)
         proc = subprocess.run(cmd + [acc], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         fq = sorted(tmp.glob(f"{acc}*.fastq"))
         if proc.returncode == 0 and fq:
             break
-        err = (proc.stdout or "").strip()[-300:] or "sem FASTQ"
-        log.warning("%s: %s falhou (tentativa %d/%d): %s", acc, name, attempt, tries, err)
+        err = (proc.stdout or "").strip()[-300:] or "no FASTQ"
+        log.warning("%s: %s failed (attempt %d/%d): %s", acc, name, attempt, tries, err)
         shutil.rmtree(tmp, ignore_errors=True)
         time.sleep(10 * attempt)
     else:
-        raise FetchError(f"{acc}: sra-tools falhou {tries} vezes: {err}")
+        raise FetchError(f"{acc}: sra-tools failed {tries} times: {err}")
     pair = [f for f in fq if f.name.endswith(("_1.fastq", "_2.fastq"))]
     use, paired = (pair, True) if len(pair) == 2 else ([f for f in fq if f.name == f"{acc}.fastq"] or fq[:1], False)
     files = []
@@ -282,8 +282,8 @@ def find_local(acc: str, reads_dir: Path) -> Optional[Reads]:
 
 def get_reads(acc: str, dest: Path, max_reads: Optional[int], reads_dir: Optional[Path] = None,
               source: str = "auto") -> Reads:
-    """Reads de uma corrida. `source`: auto = arquivos locais -> NCBI SRA (sra-tools) -> ENA (retomável);
-    a mesma ordem do MitoZilla, porque o ENA recusa conexões e corta transferências com frequência."""
+    """Reads of a run. `source`: auto = local files -> NCBI SRA (sra-tools) -> ENA (resumable);
+    same order as MitoZilla, because ENA often refuses connections and cuts transfers."""
     dest.mkdir(parents=True, exist_ok=True)
     if reads_dir:
         local = find_local(acc, Path(reads_dir))
@@ -299,5 +299,5 @@ def get_reads(acc: str, dest: Path, max_reads: Optional[int], reads_dir: Optiona
         except Exception as exc:
             errors.append(str(exc))
             if fn is not order[-1]:
-                log.warning("%s: %s; tentando %s", acc, exc, "ENA" if order[-1] is fetch_ena else "sra-tools")
+                log.warning("%s: %s; trying %s", acc, exc, "ENA" if order[-1] is fetch_ena else "sra-tools")
     raise FetchError(" | ".join(errors))

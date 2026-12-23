@@ -1,4 +1,4 @@
-"""Cobertura, heteroplasmia e NUMTs a partir de um BAM mapeado em referência circular (duplicada)."""
+"""Coverage, heteroplasmy and NUMTs from a BAM mapped to a circular (duplicated) reference."""
 from __future__ import annotations
 
 import subprocess
@@ -13,7 +13,7 @@ import pysam
 from scipy import stats
 
 BASES = "ACGT"
-PROFILES = {   # parâmetros por classe de reads
+PROFILES = {   # parameters per read class
     "short": dict(err=0.004, min_depth=100, min_maf=0.02, min_alt=5, qual=20, div_thr=0.04, clip=20, span=140, win=200),
     "hifi": dict(err=0.003, min_depth=30, min_maf=0.05, min_alt=5, qual=20, div_thr=0.05, clip=100, span=3000, win=500),
     "ont": dict(err=0.04, min_depth=50, min_maf=0.15, min_alt=10, qual=7, div_thr=0.15, clip=200, span=3000, win=500),
@@ -24,9 +24,9 @@ PROFILES = {   # parâmetros por classe de reads
 class Result:
     summary: dict = field(default_factory=dict)
     depth: np.ndarray = None
-    sites: pd.DataFrame = None        # heteroplasmia candidata + classe
-    windows: pd.DataFrame = None      # cobertura + divergência por janela
-    numt: pd.DataFrame = None         # regiões NUMT-suspeitas (leituras)
+    sites: pd.DataFrame = None        # candidate heteroplasmy sites + class
+    windows: pd.DataFrame = None      # coverage + divergence per window
+    numt: pd.DataFrame = None         # NUMT-suspect regions (read evidence)
     breakpoints: pd.DataFrame = None
     blast: Optional[pd.DataFrame] = None
     gaps: pd.DataFrame = None
@@ -41,7 +41,7 @@ def fold(a: np.ndarray, L: int) -> np.ndarray:
 
 
 def allele_counts(bam: pysam.AlignmentFile, ref: str, L: int, qual: int) -> np.ndarray:
-    """(2 fitas, 4 bases, L) com as posições da cópia duplicada dobradas para o genoma circular."""
+    """(2 strands, 4 bases, L) with positions of the duplicated copy folded back onto the circular genome."""
     res = np.zeros((2, 4, L), dtype=np.int64)
     for s, cb in enumerate((lambda r: not r.is_reverse, lambda r: r.is_reverse)):
         cov = bam.count_coverage(ref, quality_threshold=qual, read_callback=lambda r, cb=cb: (
@@ -52,7 +52,7 @@ def allele_counts(bam: pysam.AlignmentFile, ref: str, L: int, qual: int) -> np.n
 
 
 def _runs(mask: np.ndarray, min_len: int = 1):
-    """Intervalos [ini, fim) contínuos onde mask é verdadeiro."""
+    """Contiguous [start, end) intervals where mask is true."""
     if not mask.any():
         return []
     d = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
@@ -76,7 +76,7 @@ def coverage_stats(depth: np.ndarray) -> dict:
 
 
 def read_pass(bam: pysam.AlignmentFile, ref: str, L: int, pad: int, clip_min: int) -> pd.DataFrame:
-    """Uma linha por alinhamento: posição dobrada, divergência (NM/aln), clipagens, bordas."""
+    """One row per alignment: folded position, divergence (NM/aligned length), clipping, edges."""
     rows = []
     ext = L + pad
     for r in bam.fetch(ref):
@@ -97,7 +97,7 @@ def read_pass(bam: pysam.AlignmentFile, ref: str, L: int, pad: int, clip_min: in
     df["div"] = df.nm / df.alen.clip(lower=1)
     df["spans_junction"] = (df.start < L) & (df.end > L)
     df["mid"] = ((df.start + df.end) // 2) % L
-    # clipagem na ponta da referência duplicada é artefato, não evidência biológica
+    # clipping at the end of the duplicated reference is an artifact, not biological evidence
     df.loc[df.start <= 1, "lclip"] = 0
     df.loc[df.end >= ext - 1, "rclip"] = 0
     df["lclip"] = df.lclip.where(df.lclip >= clip_min, 0)
@@ -129,7 +129,7 @@ def numt_regions(win: pd.DataFrame, min_frac=0.05, min_n=5) -> pd.DataFrame:
     for a, b in _runs(mask):
         w = win.iloc[a:b]
         rows.append((int(w.start.iloc[0]), int(w.end.iloc[-1]), int(w.n_divergent.sum()),
-                     round(float(w.frac_divergent.max()), 3), "reads_divergentes"))
+                     round(float(w.frac_divergent.max()), 3), "divergent_reads"))
     return pd.DataFrame(rows, columns=["start", "end", "n_divergent_reads", "max_frac_divergent", "evidence"])
 
 
@@ -147,7 +147,7 @@ def clip_breakpoints(reads: pd.DataFrame, depth: np.ndarray, L: int, min_reads=5
 
 
 def call_sites(counts: np.ndarray, ref_seq: str, prm: dict, homopolymer: int = 6) -> pd.DataFrame:
-    """Sítios polimórficos (alelo menor) com teste binomial vs. erro de sequenciamento + viés de fita."""
+    """Polymorphic sites (minor allele): binomial test against the sequencing error rate + strand bias."""
     tot = counts.sum(0)                      # (4, L)
     depth = tot.sum(0)
     order = np.argsort(-tot, axis=0, kind="stable")
@@ -195,7 +195,7 @@ def call_sites(counts: np.ndarray, ref_seq: str, prm: dict, homopolymer: int = 6
 
 
 def linkage_blocks(bam, ref: str, sites: pd.DataFrame, L: int, pad: int, span: int, max_sites=1500) -> Dict[int, int]:
-    """Agrupa sítios menores cujos alelos alternativos co-ocorrem nas mesmas reads (haplótipo parálogo)."""
+    """Group minor-allele sites whose alternative alleles co-occur on the same reads (paralogous haplotype)."""
     pos = sorted(sites.pos.tolist())[:max_sites]
     if len(pos) < 2:
         return {}
@@ -208,7 +208,7 @@ def linkage_blocks(bam, ref: str, sites: pd.DataFrame, L: int, pad: int, span: i
             x = parent[x]
         return x
 
-    # componentes de proximidade (cadeia com lacunas <= span)
+    # proximity chains (gaps <= span)
     chains, cur = [], [pos[0]]
     for p in pos[1:]:
         if p - cur[-1] <= span:
@@ -239,7 +239,7 @@ def linkage_blocks(bam, ref: str, sites: pd.DataFrame, L: int, pad: int, span: i
                         call[p0 + 1] = 1 if base == mn else (0 if base == mj else None)
                 if len(call) >= 2:
                     reads_alleles.append(call)
-        # pares: P(alt_j | alt_i) e P(alt_i | alt_j) ambos >= 0.8 com >= 5 reads alt compartilhando
+        # pairs: P(alt_j | alt_i) and P(alt_i | alt_j) both >= 0.8, with >= 5 alt reads each
         for i, pi in enumerate(ch):
             for pj in ch[i + 1:]:
                 ai = sum(1 for c in reads_alleles if c.get(pi) == 1 and pj in c and c[pj] is not None)
@@ -263,15 +263,15 @@ def classify(sites: pd.DataFrame, block_sizes: dict, numt_min_block=3, numt_max_
     cls = []
     for r in sites.itertuples():
         if "not_significant" in r.filters or "strand_bias" in r.filters:
-            cls.append("ARTEFATO")
+            cls.append("ARTIFACT")
         elif r.block_size >= numt_min_block and r.maf <= numt_max_maf:
-            cls.append("NUMT_SUSPEITO")
+            cls.append("NUMT_SUSPECT")
         elif r.block_size >= numt_min_block:
-            cls.append("HAPLOTIPO_LIGADO")      # ≥3 alelos ligados em frequência alta: parálogo abundante ou haplótipo real
+            cls.append("LINKED_HAPLOTYPE")      # >=3 linked alleles at high frequency: abundant paralog or a real haplotype
         elif "homopolymer" in r.filters:
-            cls.append("ARTEFATO")
+            cls.append("ARTIFACT")
         else:
-            cls.append("HETEROPLASMIA")
+            cls.append("HETEROPLASMY")
     sites["class"] = cls
     return sites
 
@@ -321,13 +321,13 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
         "profile": rclass, "n_alignments": n_reads, "junction_reads": junction,
         "circular_support": junction >= 3,
         "n_gaps": len(res.gaps), "gap_bp": int(res.gaps.length.sum()) if len(res.gaps) else 0,
-        "n_heteroplasmy": int(counts_cls.get("HETEROPLASMIA", 0)),
-        "n_numt_sites": int(counts_cls.get("NUMT_SUSPEITO", 0)),
-        "n_linked_haplotype": int(counts_cls.get("HAPLOTIPO_LIGADO", 0)),
-        "n_artifact_sites": int(counts_cls.get("ARTEFATO", 0)),
+        "n_heteroplasmy": int(counts_cls.get("HETEROPLASMY", 0)),
+        "n_numt_sites": int(counts_cls.get("NUMT_SUSPECT", 0)),
+        "n_linked_haplotype": int(counts_cls.get("LINKED_HAPLOTYPE", 0)),
+        "n_artifact_sites": int(counts_cls.get("ARTIFACT", 0)),
         "n_numt_regions_reads": len(res.numt), "n_breakpoints": len(res.breakpoints),
         "n_numt_blast": 0 if nuclear_blast is None else len(nuclear_blast),
-        "n_consensus_mismatch": int(((res.sites.consensus_mismatch) & (res.sites["class"] != "ARTEFATO")).sum()) if not res.sites.empty else 0,
+        "n_consensus_mismatch": int(((res.sites.consensus_mismatch) & (res.sites["class"] != "ARTIFACT")).sum()) if not res.sites.empty else 0,
         "numt_blocks": ";".join(f"{g[0]}-{g[-1]}" for g in groups if len(g) >= 3),
         "median_divergence": round(float(reads["div"].median()), 5) if n_reads else None,
     })
@@ -337,21 +337,21 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
 
 
 def grade(s: dict):
-    """(status, motivos): FALHA = cobertura insuficiente; ATENCAO = algum ponto fraco; OK = nenhum."""
+    """(status, reasons): FAIL = insufficient coverage; WARNING = some weak point; OK = none."""
     fail, warn = [], []
     if s["mean_depth"] < 10:
-        fail.append(f"profundidade média {s['mean_depth']:.1f}x (<10x)")
+        fail.append(f"mean depth {s['mean_depth']:.1f}x (<10x)")
     if s["pct_ge10"] < 90:
-        fail.append(f"só {s['pct_ge10']:.1f}% do genoma com ≥10x (<90%)")
+        fail.append(f"only {s['pct_ge10']:.1f}% of the genome at >=10x (<90%)")
     if s["mean_depth"] < 30 and not fail:
-        warn.append(f"profundidade média {s['mean_depth']:.1f}x (<30x)")
+        warn.append(f"mean depth {s['mean_depth']:.1f}x (<30x)")
     if s["pct_ge10"] < 99 and not fail:
-        warn.append(f"{s['pct_ge10']:.1f}% do genoma com ≥10x (<99%)")
+        warn.append(f"{s['pct_ge10']:.1f}% of the genome at >=10x (<99%)")
     if s["n_gaps"]:
-        warn.append(f"{s['n_gaps']} lacuna(s) ≥20 pb com cobertura baixa ({s['gap_bp']} pb)")
+        warn.append(f"{s['n_gaps']} low-coverage gap(s) of >=20 bp ({s['gap_bp']} bp)")
     if not s["circular_support"]:
-        warn.append("sem reads sobre a junção circular")
+        warn.append("no reads spanning the circular junction")
     if s["n_consensus_mismatch"] > 5:
-        warn.append(f"{s['n_consensus_mismatch']} sítios em que as reads discordam do genoma")
-    status = "FALHA" if fail else ("ATENCAO" if warn else "OK")
+        warn.append(f"{s['n_consensus_mismatch']} sites where the reads disagree with the genome")
+    status = "FAIL" if fail else ("WARNING" if warn else "OK")
     return status, "; ".join(fail + warn)

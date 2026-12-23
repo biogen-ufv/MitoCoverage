@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Instala o MitoCoverage no Galaxy BioGen (mesmo esquema do MitoWeave: copia para /export/local_tools via galaxy_storage).
-# Depois de rodar, acrescente no local_tool_conf.xml (seção Mitochondria):
+# Install MitoCoverage into the BioGen Galaxy (same scheme as MitoWeave: copy to /export/local_tools via galaxy_storage).
+# After running, add to local_tool_conf.xml (Mitochondria section):
 #   <tool file="/export/local_tools/mitocoverage/mitocoverage.xml" />
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"

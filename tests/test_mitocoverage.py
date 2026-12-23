@@ -25,7 +25,7 @@ def test_xlsx(tmp_path):
     wb = openpyxl.Workbook(); ws = wb.active
     ws.append(["species", "sra"]); ws.append(["Foo bar", "ERR123456"])
     wb.save(tmp_path / "t.xlsx")
-    (tmp_path / "dataset_1.dat").write_bytes((tmp_path / "t.xlsx").read_bytes())   # sem extensão, como no Galaxy
+    (tmp_path / "dataset_1.dat").write_bytes((tmp_path / "t.xlsx").read_bytes())   # no extension, as in Galaxy
     assert inputs.read_pairs(tmp_path / "dataset_1.dat") == [("Foo bar", "ERR123456")]
     assert inputs.read_pairs(tmp_path / "t.xlsx") == [("Foo bar", "ERR123456")]
 
@@ -43,13 +43,13 @@ def test_nothing_matches_gives_empty_report(tmp_path):
     (tmp_path / "t.csv").write_text("sp,sra\nOutra especie,SRR123456\n")
     out = tmp_path / "out"
     assert cli.main(["--fasta", str(tmp_path / "g.fa"), "--table", str(tmp_path / "t.csv"), "-o", str(out)]) == 0
-    assert "nada a analisar" in (out / "report.html").read_text()
+    assert "nothing to analyse" in (out / "report.html").read_text()
 
 
 def test_end_to_end(tmp_path):
     shutil_ok = __import__("shutil").which("bwa") or __import__("shutil").which("minimap2")
     if not shutil_ok:
-        pytest.skip("sem alinhador")
+        pytest.skip("no aligner")
     truth = simulate.simulate(tmp_path / "sim", depth=200)
     out = tmp_path / "out"
     rc = cli.main(["--fasta", str(tmp_path / "sim/genomes.fasta"), "--table", str(tmp_path / "sim/species.csv"),
@@ -61,20 +61,20 @@ def test_end_to_end(tmp_path):
     assert cst.pct_ge100x == 100 and 0 < cst.fold80 < 1.5 and cst.n_gaps == 0 and cst.p5_depth < cst.p95_depth
     assert (out / "per_sample/Foo_bar_SRR9000001/coverage_stats.png").exists()
     sites = pd.read_csv(out / "heteroplasmy_sites.tsv", sep="\t")
-    het = sites[sites["class"] == "HETEROPLASMIA"]
+    het = sites[sites["class"] == "HETEROPLASMY"]
     assert list(het.pos) == [truth["het_pos"]]
-    numt = sites[sites["class"] == "NUMT_SUSPEITO"]
+    numt = sites[sites["class"] == "NUMT_SUSPECT"]
     assert len(numt) >= 10 and numt.pos.between(truth["numt"][0], truth["numt"][1]).all()
 
 
 def test_species_check():
     h = "NC_1.1 Danio rerio mitochondrion, complete genome"
     assert inputs.species_check("Danio rerio", "Danio rerio", h)[0] == "OK"
-    assert inputs.species_check("Danio rerio", "zebrafish", h)[0] == "OK"          # bate com o cabeçalho
-    assert inputs.species_check("Danio albolineatus", "Danio rerio", h)[0] == "MESMO_GENERO"
-    assert inputs.species_check("Homo sapiens", "Danio rerio", h)[0] == "DIVERGENTE"
-    assert inputs.species_check("human gut metagenome", "Danio rerio", h)[0] == "DIVERGENTE"
-    assert inputs.species_check(None, "Danio rerio", h)[0] == "SEM_INFO"
+    assert inputs.species_check("Danio rerio", "zebrafish", h)[0] == "OK"          # matches the header
+    assert inputs.species_check("Danio albolineatus", "Danio rerio", h)[0] == "SAME_GENUS"
+    assert inputs.species_check("Homo sapiens", "Danio rerio", h)[0] == "MISMATCH"
+    assert inputs.species_check("human gut metagenome", "Danio rerio", h)[0] == "MISMATCH"
+    assert inputs.species_check(None, "Danio rerio", h)[0] == "NO_INFO"
 
 
 def test_loose_matching_only_when_unambiguous(tmp_path):
@@ -87,9 +87,9 @@ def test_loose_matching_only_when_unambiguous(tmp_path):
     jobs, warns = inputs.build_jobs(fa, t)
     got = {j.sra: j.genome.name for j in jobs}
     assert got == {"SRR100001": "Entelurus_aequoreus", "SRR34960512": "Corythoichthys_intestinalis",
-                   "SRR100003": "Syngnathus_floridae_B"}                        # D é ambíguo (B e C): ignorado
-    assert any("Syngnathus_floridae_D" in w and "ambíguo" in w for w in warns)
-    assert any("nome-base" in w and "Entelurus_aequoreus_A" in w for w in warns)
+                   "SRR100003": "Syngnathus_floridae_B"}                        # D is ambiguous (B and C): skipped
+    assert any("Syngnathus_floridae_D" in w and "ambiguous" in w for w in warns)
+    assert any("base name" in w and "Entelurus_aequoreus_A" in w for w in warns)
 
 
 def test_download_resumes_and_survives_truncation(tmp_path, monkeypatch):
@@ -115,7 +115,7 @@ def test_download_resumes_and_survives_truncation(tmp_path, monkeypatch):
             self.send_header("Content-Range", f"bytes {lo}-{hi}/{len(gz)}")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            if state["first"]:                       # primeira conexão cai no meio do trecho
+            if state["first"]:                       # first connection drops in the middle of the range
                 state["first"] = False
                 self.wfile.write(body[: len(body) // 3])
                 self.wfile.flush()
@@ -127,10 +127,10 @@ def test_download_resumes_and_survives_truncation(tmp_path, monkeypatch):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         part = tmp_path / "a.part.gz"
-        monkeypatch.setattr(fetch.time, "sleep", lambda s: None)      # sem esperar o recuo do retry
+        monkeypatch.setattr(fetch.time, "sleep", lambda s: None)      # do not wait for the retry back-off
         fetch._ranged_download(f"http://127.0.0.1:{srv.server_port}/x.gz", part, len(gz))
-        assert part.read_bytes() == gz and len(state["ranges"]) >= 2 and state["ranges"][1] > 0   # retomou do ponto da queda
-        # prefixo truncado do .gz: devolve só registros íntegros e respeita o limite pedido
+        assert part.read_bytes() == gz and len(state["ranges"]) >= 2 and state["ranges"][1] > 0   # resumed from the point of the drop
+        # truncated .gz prefix: only intact records, honouring the requested limit
         cut = tmp_path / "cut.gz"
         cut.write_bytes(gz[: len(gz) // 2])
         out = tmp_path / "o.fastq.gz"

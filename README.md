@@ -1,46 +1,57 @@
 # MitoCoverage
 
-Cobertura de mitogenomas montados usando as reads da biblioteca SRA de origem, com detecção de **NUMTs** e **heteroplasmia**.
-Python + pysam/minimap2/samtools; empacotado como ferramenta Galaxy (`galaxy/mitocoverage.xml`).
+Coverage of assembled mitogenomes measured with the reads of the SRA library they came from, with detection of **NUMTs**
+and **heteroplasmy**. Python + pysam/minimap2/samtools; packaged as a Galaxy tool (`galaxy/mitocoverage.xml`).
 
-## Uso
+## Usage
 
-    mitocoverage --fasta mitogenomas.fasta --table especies.xlsx -o saida/ [--nuclear genoma_nuclear.fa]
+    mitocoverage --fasta mitogenomes.fasta --table species.xlsx -o out/ [--nuclear nuclear_genome.fa]
 
-- `--table`: CSV/TSV/XLSX com *espécie* e *SRA* (colunas detectadas pelo conteúdo/cabeçalho; vários SRAs por linha separados por `;`).
-- `--reads-dir`: usa `<SRA>_1.fastq.gz`/`_2.fastq.gz`/`<SRA>.fastq.gz` locais em vez de baixar.
-- `--max-reads` (padrão 5 milhões de spots), `--platform auto|short|hifi|ont`.
-- `--source auto|ncbi|ena`: auto tenta o NCBI SRA (`sra-tools`) e cai para o ENA (retomável, md5 não conferido); é a mesma ordem do MitoZilla, pois o ENA recusa conexões e corta transferências com frequência. A espécie e a plataforma vêm do NCBI RunInfo (ENA como reserva).
-- `--prefetch N` (padrão 3): bibliotecas baixadas em paralelo, à frente da análise. Os downloads do ENA são retomáveis (Range) e abandonam conexões lentas.
-- `--escalate-below X`: se a profundidade média ficar abaixo de X× e a biblioteca tiver mais reads, baixa 4× mais (até `--escalate-max`) e refaz só essa amostra.
+- `--table`: CSV/TSV/XLSX with *species* and *SRA* (columns are detected from content/header; several runs per row are
+  separated by `;`). The format is detected from the file content, so Galaxy `.dat` datasets work.
+- Rows that match no genome, ambiguous names, invalid accessions and genomes without a row are **skipped with a warning**
+  (shown in the report), never fatal. A name that does not match exactly is matched by its *base name* (replicate letters
+  such as `_A` and accessions ignored) only when exactly one genome has that base name.
+- `--reads-dir`: use local `<SRA>_1.fastq.gz`/`_2.fastq.gz`/`<SRA>.fastq.gz` instead of downloading.
+- `--max-reads` (default 5 million spots), `--platform auto|short|hifi|ont`.
+- `--source auto|ncbi|ena`: auto tries NCBI SRA (`sra-tools`) and falls back to ENA (resumable Range download that drops
+  trickling connections). This is the same order as MitoZilla, because ENA often refuses connections and cuts transfers.
+  The species and platform come from NCBI RunInfo (ENA as fallback).
+- `--prefetch N` (default 3): libraries downloaded in parallel, ahead of the analysis.
+- `--escalate-below X`: if mean depth falls below X and the library has more reads, download 4x more (up to
+  `--escalate-max`) and redo that sample only.
+- Species check: the name registered in the SRA is compared with the sheet and the FASTA header (`OK`, `SAME_GENUS`,
+  `MISMATCH`, `NO_INFO`); annotation only, nothing is dropped (`--no-species-check` turns it off).
 
-Conferência de espécie: o nome registrado no SRA (ENA) é comparado com a planilha e o cabeçalho do FASTA (`OK`, `MESMO_GENERO`, `DIVERGENTE`, `SEM_INFO`); só anota, não descarta (`--no-species-check` desliga).
+Outputs: `report.html`, `summary.tsv`, `coverage_stats.tsv`, `heteroplasmy_sites.tsv`, `numt_candidates.tsv`,
+`coverage_windows.tsv`, `per_sample/<sample>/{coverage.png,coverage_stats.png,heteroplasmy.png,depth.tsv}`
+(`details.zip` with `--zip`).
 
-Saídas: `report.html`, `summary.tsv`, `heteroplasmy_sites.tsv`, `numt_candidates.tsv`, `coverage_windows.tsv`,
-`per_sample/<amostra>/{coverage.png,heteroplasmy.png,depth.tsv}` (`details.zip` com `--zip`).
+## Method
 
-## Método
+1. Match species -> genome (name, accession or id) -> SRA; get the reads.
+2. Map with minimap2 (`sr`/`map-hifi`/`map-ont`; bwa mem as a fallback for short reads) onto a reference with the start
+   duplicated at the end; per-position counts are folded back, so the circular junction is covered.
+3. Coverage: mean/median/SD/CV, % at >=1/5/10/20/30/50/100x, fold-80, uniformity, gaps (>=20 bp), low-coverage regions,
+   worst 100 bp window, GC x depth correlation, reads across the junction. Status OK / WARNING / FAIL with the reason
+   (`status_reason`): FAIL = mean depth <10x or <90% of the genome at >=10x.
+4. Heteroplasmy: minor allele vs. sequencing error (binomial + FDR), strand bias, homopolymers.
+5. NUMTs: (i) blocks of >=3 linked low-frequency variants on the same reads, (ii) windows with an excess of divergent reads
+   (NM/aligned length), (iii) recurrent clipping, (iv) BLAST against the nuclear genome, if given.
 
-1. Pareia espécie → genoma (nome, acessão ou id) → SRA. Reads vêm do ENA (streaming parcial) ou sra-tools.
-2. Mapeamento com minimap2 (`sr`/`map-hifi`/`map-ont`; bwa mem como alternativa para reads curtas) numa referência com o
-   início duplicado ao fim; contagens por posição são dobradas, então a junção circular fica coberta.
-3. Cobertura: média/mediana/CV, % ≥1/10/30/100x, lacunas, reads sobre a junção.
-4. Heteroplasmia: alelo menor vs. erro de sequenciamento (binomial + FDR), viés de fita, homopolímeros.
-5. NUMTs: (i) blocos de ≥3 variantes de baixa frequência ligadas nas mesmas reads, (ii) janelas com excesso de reads
-   divergentes (NM/aln), (iii) clipagens recorrentes, (iv) BLAST contra o genoma nuclear, se fornecido.
+Site classes: `HETEROPLASMY`, `NUMT_SUSPECT` (linked block, minor-allele frequency <= 20%), `LINKED_HAPLOTYPE` (linked
+block at higher frequency), `ARTIFACT` (not significant, strand bias, homopolymer).
 
-Classes dos sítios: `HETEROPLASMIA`, `NUMT_SUSPEITO` (bloco ligado, MAF ≤ 20%), `HAPLOTIPO_LIGADO` (bloco ligado, MAF alta),
-`ARTEFATO` (não significativo, viés de fita, homopolímero).
+## Limitations
 
-## Limitações
+Without a nuclear genome, recent NUMTs (<2% divergence) cannot be told apart from heteroplasmy. Indels are not part of the
+heteroplasmy calls. With ONT only high frequencies are reliable. A library with few reads, or one not sequenced for the
+mitogenome (e.g. targeted capture), has low coverage whatever the download limit.
 
-Sem genoma nuclear, NUMTs recentes (<2% de divergência) não se distinguem de heteroplasmia. Indels não entram na
-chamada de heteroplasmia. Com ONT, só frequências altas são confiáveis.
+## Tests and Galaxy installation
 
-## Testes e instalação no Galaxy
+    .venv/bin/python -m pytest tests          # simulates a genome, a heteroplasmy (12%) and a NUMT (5% divergent)
+    galaxy/deploy.sh                          # copies to galaxy_storage/local_tools/mitocoverage
 
-    .venv/bin/python -m pytest tests          # simula genoma, heteroplasmia (12%) e NUMT (5% div.)
-    galaxy/deploy.sh                          # copia para galaxy_storage/local_tools/mitocoverage
-
-Depois adicione `<tool file="/export/local_tools/mitocoverage/mitocoverage.xml" />` à seção *Mitochondria* de
-`~/galaxy/local_tools/local_tool_conf.xml`.
+Then add `<tool file="/export/local_tools/mitocoverage/mitocoverage.xml" />` to the *Mitochondria* section of
+`~/galaxy/local_tools/local_tool_conf.xml`. Dependencies live in the conda environment `__mitocoverage_deps@1.0`.

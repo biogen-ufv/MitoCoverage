@@ -1,4 +1,4 @@
-"""Mapeamento das reads no mitogenoma (referência circular tratada duplicando o início)."""
+"""Read mapping onto the mitogenome (circular reference handled by duplicating the start)."""
 from __future__ import annotations
 
 import gzip
@@ -17,7 +17,7 @@ class MapError(RuntimeError):
 
 
 def sniff_reads(path: Path, n: int = 2000) -> Tuple[float, int]:
-    """(comprimento médio, máximo) das primeiras reads — decide short/long quando a plataforma é desconhecida."""
+    """(mean, max) length of the first reads: decides short vs. long when the platform is unknown."""
     op = gzip.open if str(path).endswith(".gz") else open
     lens = []
     with op(path, "rt") as fh:
@@ -56,11 +56,11 @@ def write_padded_ref(seq: str, name: str, pad: int, path: Path) -> int:
 
 def _need(tool: str):
     if not shutil.which(tool):
-        raise MapError(f"'{tool}' não encontrado no PATH")
+        raise MapError(f"'{tool}' not found in PATH")
 
 
 def map_reads(ref: Path, files: List[Path], rclass: str, out_bam: Path, threads: int = 4) -> str:
-    """Mapeia, filtra (sem não-mapeadas/secundárias) e ordena. Devolve o nome do alinhador usado."""
+    """Map, filter (drop unmapped/secondary) and sort. Returns the name of the aligner used."""
     _need("samtools")
     if shutil.which("minimap2"):
         preset = {"short": "sr", "hifi": "map-hifi", "ont": "map-ont"}[rclass]
@@ -69,12 +69,12 @@ def map_reads(ref: Path, files: List[Path], rclass: str, out_bam: Path, threads:
     elif rclass == "short" and shutil.which("bwa"):
         idx = subprocess.run(["bwa", "index", str(ref)], capture_output=True, text=True)
         if idx.returncode:
-            raise MapError(f"bwa index falhou: {idx.stderr[-200:]}")
+            raise MapError(f"bwa index failed: {idx.stderr[-200:]}")
         cmd = ["bwa", "mem", "-t", str(threads), "-Y", str(ref)] + [str(f) for f in files]
         aligner = "bwa mem"
     else:
-        raise MapError("minimap2 não encontrado (necessário para reads longas)")
-    log.info("mapeando com %s", aligner)
+        raise MapError("minimap2 not found (required for long reads)")
+    log.info("mapping with %s", aligner)
     p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     p2 = subprocess.Popen(["samtools", "view", "-u", "-F", "0x904", "-"], stdin=p1.stdout, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE)
@@ -85,6 +85,6 @@ def map_reads(ref: Path, files: List[Path], rclass: str, out_bam: Path, threads:
     err1 = p1.stderr.read().decode()[-300:]
     p1.wait(); p2.wait()
     if p1.returncode or p2.returncode or p3.returncode:
-        raise MapError(f"mapeamento falhou: {err1} {p3.stderr.decode()[-200:]}")
+        raise MapError(f"mapping failed: {err1} {p3.stderr.decode()[-200:]}")
     subprocess.run(["samtools", "index", str(out_bam)], check=True)
     return aligner

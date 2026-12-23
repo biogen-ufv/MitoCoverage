@@ -1,2 +1,2 @@
-"""MitoCoverage: cobertura, NUMTs e heteroplasmia de mitogenomas a partir das reads do SRA."""
-__version__ = "0.4.0"
+"""MitoCoverage: coverage, NUMTs and heteroplasmy of mitogenomes from the SRA reads they were assembled from."""
+__version__ = "0.5.0"

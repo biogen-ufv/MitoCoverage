@@ -1,4 +1,4 @@
-"""Leitura do multifasta e da planilha (CSV/TSV/XLSX) e pareamento espécie -> genoma -> SRA."""
+"""Reading the multi-FASTA and the sheet (CSV/TSV/XLSX), and matching species -> genome -> SRA."""
 from __future__ import annotations
 
 import csv
@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 SRA_RE = re.compile(r"^[SED]R[RXSP]\d{5,}$", re.I)
+# header hints (English and Portuguese, since the sheets come from both)
 SPECIES_HINTS = ("species", "especie", "espécie", "taxon", "organism", "organismo", "nome", "name", "sample", "amostra", "id")
 SRA_HINTS = ("sra", "run", "srr", "acc", "biblioteca", "library", "reads")
 
@@ -31,7 +32,7 @@ class Job:
     species: str
     sra: str
     genome: Genome
-    label: str = ""          # identificador seguro para nomes de arquivo
+    label: str = ""          # identifier safe for file names
     notes: List[str] = field(default_factory=list)
 
 
@@ -53,21 +54,21 @@ def read_fasta(path) -> List[Genome]:
         genomes.append(Genome(header, "".join(chunks).upper().replace("U", "T")))
     genomes = [g for g in genomes if g.seq]
     if not genomes:
-        raise InputError("o multifasta não contém nenhuma sequência")
+        raise InputError("the multi-FASTA contains no sequence")
     return genomes
 
 
 def read_table(path) -> List[List[str]]:
     p = Path(path)
     raw = p.read_bytes()
-    if raw[:4] == b"PK\x03\x04":                       # xlsx (zip); o Galaxy guarda como .dat, então vale o conteúdo
+    if raw[:4] == b"PK\x03\x04":                       # xlsx (zip); Galaxy stores datasets as .dat, so the content decides
         import io
         import openpyxl
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
         ws = wb.worksheets[0]
         rows = [["" if c is None else str(c).strip() for c in r] for r in ws.iter_rows(values_only=True)]
     elif raw[:4] == b"\xd0\xcf\x11\xe0":
-        raise InputError("planilha .xls (Excel antigo) não suportada: salve como .xlsx ou CSV")
+        raise InputError("old Excel .xls sheets are not supported: save as .xlsx or CSV")
     else:
         if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
             text = raw.decode("utf-16", errors="replace")
@@ -76,11 +77,11 @@ def read_table(path) -> List[List[str]]:
         text = text.replace("\x00", "")
         lines = text.splitlines()
         head = lines[0] if lines else ""
-        delim = max("\t,;", key=lambda d: (head.count(d), d == "\t"))   # delimitador mais frequente no cabeçalho
+        delim = max("\t,;", key=lambda d: (head.count(d), d == "\t"))   # most frequent delimiter in the header line
         rows = [[c.strip() for c in r] for r in csv.reader(lines, delimiter=delim)]
     rows = [r for r in rows if any(r)]
     if not rows:
-        raise InputError("a planilha está vazia")
+        raise InputError("the sheet is empty")
     return rows
 
 
@@ -89,24 +90,24 @@ def _norm(s: str) -> str:
 
 
 def _pick_columns(rows: List[List[str]]) -> Tuple[int, int, bool]:
-    """Devolve (coluna da espécie, coluna do SRA, tem_cabeçalho)."""
+    """Return (species column, SRA column, has_header)."""
     ncol = max(len(r) for r in rows)
     first = rows[0]
     has_header = not any(SRA_RE.match(c.strip()) for c in first)
     body = rows[1:] if has_header else rows
     sra_col = None
-    for j in range(ncol):                       # 1º: coluna cujos valores parecem acessões
+    for j in range(ncol):                       # 1st: column whose values look like accessions
         vals = [r[j] for r in body if j < len(r) and r[j]]
         if vals and sum(bool(SRA_RE.match(v.split(";")[0].split(",")[0].strip())) for v in vals) >= 0.6 * len(vals):
             sra_col = j
             break
-    if sra_col is None and has_header:           # 2º: pelo nome do cabeçalho
+    if sra_col is None and has_header:           # 2nd: by header name
         for j, h in enumerate(first):
             if any(k in _norm(h) for k in SRA_HINTS):
                 sra_col = j
                 break
     if sra_col is None:
-        raise InputError("não encontrei a coluna com os acessos SRA (SRR/ERR/DRR…) na planilha")
+        raise InputError("could not find the column with SRA accessions (SRR/ERR/DRR...) in the sheet")
     sp_col = None
     if has_header:
         for j, h in enumerate(first):
@@ -116,12 +117,12 @@ def _pick_columns(rows: List[List[str]]) -> Tuple[int, int, bool]:
     if sp_col is None:
         sp_col = next(j for j in range(ncol) if j != sra_col) if ncol > 1 else None
     if sp_col is None:
-        raise InputError("a planilha precisa de duas colunas: espécie e SRA")
+        raise InputError("the sheet needs two columns: species and SRA")
     return sp_col, sra_col, has_header
 
 
 def read_pairs(path, warnings: Optional[List[str]] = None) -> List[Tuple[str, str]]:
-    """Pares (espécie, SRA). Linhas com acesso inválido são ignoradas e registradas em `warnings` (se dado)."""
+    """(species, SRA) pairs. Rows with an invalid accession are skipped and recorded in `warnings` (if given)."""
     rows = read_table(path)
     sp, sr, has_header = _pick_columns(rows)
     pairs = []
@@ -134,17 +135,17 @@ def read_pairs(path, warnings: Optional[List[str]] = None) -> List[Tuple[str, st
                 continue
             if not SRA_RE.match(acc):
                 if warnings is None:
-                    raise InputError(f"acesso SRA inválido para '{r[sp]}': '{acc}'")
-                warnings.append(f"'{r[sp]}': acesso SRA inválido '{acc}' — ignorado")
+                    raise InputError(f"invalid SRA accession for '{r[sp]}': '{acc}'")
+                warnings.append(f"'{r[sp]}': invalid SRA accession '{acc}' - skipped")
                 continue
             pairs.append((r[sp], acc))
     if not pairs and warnings is None:
-        raise InputError("nenhuma linha válida (espécie + SRA) na planilha")
+        raise InputError("no valid row (species + SRA) in the sheet")
     return pairs
 
 
 def match_genome(species: str, genomes: List[Genome]) -> Optional[Genome]:
-    """Casa o nome da planilha com o cabeçalho do FASTA (espécie, acessão ou id exato)."""
+    """Match the sheet name to a FASTA header (species, accession or exact id)."""
     s = _norm(species)
     toks = set(s.split())
     best, best_score = None, 0.0
@@ -163,21 +164,21 @@ def match_genome(species: str, genomes: List[Genome]) -> Optional[Genome]:
 
 
 def _base_key(text: str) -> str:
-    """Nome sem sufixos de réplica: acessos SRA e letras soltas (Genus_species_B_SRR123 -> genus species)."""
+    """Name without replicate suffixes: SRA accessions and lone letters (Genus_species_B_SRR123 -> genus species)."""
     toks = [t for t in _norm(text).split() if not SRA_RE.match(t) and len(t) > 1]
     return " ".join(toks)
 
 
 def match_genome_loose(species: str, genomes: List[Genome]) -> Tuple[Optional[Genome], str]:
-    """Plano B quando o nome exato não casa: compara o nome-base. Só vale se exatamente UM genoma tem esse
-    nome-base (senão é ambíguo e a linha é ignorada, com aviso)."""
+    """Plan B when the exact name does not match: compare the base name. Only valid if exactly ONE genome has that
+    base name (otherwise it is ambiguous and the row is skipped, with a warning)."""
     key = _base_key(species)
     if not key or len(key.split()) < 2:
         return None, ""
     hits = [g for g in genomes if _base_key(g.header) == key or _base_key(g.name) == key]
     if len(hits) == 1:
-        return hits[0], "casado pelo nome-base (sufixo de réplica/acesso ignorado)"
-    return None, f"{len(hits)} genomas com o nome-base '{key}'" if hits else ""
+        return hits[0], "matched by base name (replicate/accession suffix ignored)"
+    return None, f"{len(hits)} genomes with the base name '{key}'" if hits else ""
 
 
 def safe_label(s: str) -> str:
@@ -194,8 +195,8 @@ def build_jobs(fasta, table) -> Tuple[List[Job], List[str]]:
         if g is None:
             g, note = match_genome_loose(species, genomes)
             if g is None:
-                why = f" (ambíguo: {note})" if note else ""
-                warnings.append(f"'{species}' ({sra}): nenhum genoma do multifasta casa com este nome{why} — ignorado")
+                why = f" (ambiguous: {note})" if note else ""
+                warnings.append(f"'{species}' ({sra}): no genome in the multi-FASTA matches this name{why} - skipped")
                 continue
             warnings.append(f"'{species}' ({sra}): {note} → genoma '{g.name}'")
         label = safe_label(f"{species}_{sra}")
@@ -206,9 +207,9 @@ def build_jobs(fasta, table) -> Tuple[List[Job], List[str]]:
     matched = {id(j.genome) for j in jobs}
     for g in genomes:
         if id(g) not in matched:
-            warnings.append(f"genoma '{g.name}' do multifasta não tem linha correspondente na planilha")
+            warnings.append(f"genome '{g.name}' of the multi-FASTA has no matching row in the sheet")
     if not jobs:
-        warnings.append("nenhuma espécie da planilha casou com o multifasta: nada a analisar")
+        warnings.append("no species in the sheet matched the multi-FASTA: nothing to analyse")
     return jobs, warnings
 
 
@@ -221,15 +222,15 @@ def _binomial(text: str):
 
 
 def species_check(lib_name: Optional[str], species: str, header: str) -> Tuple[str, str]:
-    """Compara a espécie registrada na biblioteca (SRA) com a da planilha e a do cabeçalho do FASTA.
-    Devolve (status, nota): OK | MESMO_GENERO | DIVERGENTE | SEM_INFO. Só anota; nunca descarta a amostra."""
+    """Compare the species registered for the library (SRA) with the sheet's and the FASTA header's.
+    Returns (status, note): OK | SAME_GENUS | MISMATCH | NO_INFO. Only annotates; never drops the sample."""
     if not lib_name:
-        return "SEM_INFO", "espécie da biblioteca indisponível no SRA/ENA"
+        return "NO_INFO", "library species unavailable from SRA/ENA"
     lg, ls = _binomial(lib_name)
     ref = {_binomial(species), _binomial(header)}
     h = f" {_norm(header)} "
     if (lg, ls) in ref or (ls and f" {lg} {ls} " in h):
-        return "OK", f"biblioteca: {lib_name}"
+        return "OK", f"library: {lib_name}"
     if lg and (lg in {g for g, _ in ref} or f" {lg} " in h):
-        return "MESMO_GENERO", f"biblioteca registrada como '{lib_name}', planilha/FASTA: '{species}'"
-    return "DIVERGENTE", f"biblioteca registrada como '{lib_name}', planilha/FASTA: '{species}'"
+        return "SAME_GENUS", f"library registered as '{lib_name}', sheet/FASTA: '{species}'"
+    return "MISMATCH", f"library registered as '{lib_name}', sheet/FASTA: '{species}'"

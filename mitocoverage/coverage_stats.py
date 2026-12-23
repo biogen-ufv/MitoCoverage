@@ -1,17 +1,17 @@
-"""Estatística completa de cobertura por mitogenoma (cópia independente da do MitoZilla).
+"""Full coverage statistics per mitogenome (table).
 
-Módulo independente (só biblioteca padrão; não importa `coverage.py`). Entrada: a profundidade por base de
-cada mitogenoma (lista de inteiros) e, opcionalmente, a sequência (para a correlação GC x profundidade).
+Independent copy of the MitoZilla module (standard library only; imports nothing from MitoZilla). Input: the per-base
+depth of each mitogenome (list of ints) and, optionally, its sequence (for the GC x depth correlation).
 
-Métricas (uma linha por mitogenoma em `coverage_stats.tsv`):
-  mean/median/sd/cv/min/max/p5/p95   distribuição da profundidade;
-  pct_ge{1,5,10,20,30,50,100}x       amplitude (% das bases com pelo menos X leituras);
-  fold80                             média / percentil 20 (1 = cobertura perfeitamente uniforme);
-  uniformity_pct                     % das bases entre 0,5x e 2x da mediana;
-  n_gaps, gap_bp, longest_gap_bp     trechos com profundidade 0;
-  n_low_regions, low_region_bp       trechos com profundidade < 10% da mediana (inclui as lacunas);
-  min_window_mean (+ posição)        pior janela de 100 pb;
-  gc_depth_r                         correlação de Pearson entre GC e profundidade em janelas de 100 pb.
+Metrics (one row per mitogenome in `coverage_stats.tsv`):
+  mean/median/sd/cv/min/max/p5/p95   depth distribution;
+  pct_ge{1,5,10,20,30,50,100}x       breadth (% of bases covered by at least X reads);
+  fold80                             mean / 20th percentile (1 = perfectly uniform coverage);
+  uniformity_pct                     % of bases between 0.5x and 2x the median;
+  n_gaps, gap_bp, longest_gap_bp     stretches with depth 0;
+  n_low_regions, low_region_bp       stretches with depth < 10% of the median (gaps included);
+  min_window_mean (+ position)       worst 100 bp window;
+  gc_depth_r                         Pearson correlation between GC and depth over 100 bp windows.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ COLUMNS = (["sample", "contig", "length_bp", "mean_depth", "median_depth", "sd_d
 
 
 def _pct(sorted_vals: Sequence[int], q: float) -> float:
-    """Percentil por interpolação linear (q em 0-100) sobre valores já ordenados."""
+    """Percentile by linear interpolation (q in 0-100) over already sorted values."""
     if not sorted_vals:
         return 0.0
     k = (len(sorted_vals) - 1) * q / 100
@@ -42,7 +42,7 @@ def _pct(sorted_vals: Sequence[int], q: float) -> float:
 
 
 def _runs(mask: Sequence[bool]) -> List[Tuple[int, int]]:
-    """Intervalos [início, fim) (base 0) em que `mask` é verdadeiro."""
+    """Intervals [start, end) (0-based) where `mask` is true."""
     out, start = [], None
     for i, v in enumerate(mask):
         if v and start is None:
