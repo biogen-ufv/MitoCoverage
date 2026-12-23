@@ -89,3 +89,27 @@ def overview_fig(summaries, path):
     ax[2].legend(frameon=False, fontsize=8); ax[2].set_title("sítios", loc="left")
     ax[0].set_yticks(y); ax[0].set_yticklabels(names); ax[0].invert_yaxis()
     fig.tight_layout(); fig.savefig(path); plt.close(fig)
+
+
+def coverage_stats_fig(depth, st, title, path):
+    """Histograma da profundidade e curva de amplitude (% do genoma com profundidade >= X)."""
+    d = np.asarray(depth)
+    xmax = max(10.0, float(np.percentile(d, 99.5)) * 1.05)
+    fig, ax = plt.subplots(1, 2, figsize=(10, 3.4))
+    ax[0].hist(np.clip(d, 0, xmax), bins=40, range=(0, xmax), weights=np.full(len(d), 100 / len(d)), color=C["cov"], alpha=.85)
+    ax[0].axvline(st["mean_depth"], color="k", ls="--", lw=.8)
+    ax[0].text(st["mean_depth"], ax[0].get_ylim()[1] * .95, f" média {st['mean_depth']:.0f}x", fontsize=8, va="top")
+    ax[0].set_xlabel("profundidade (x)"); ax[0].set_ylabel("% das bases")
+    ax[0].set_title(title, loc="left", fontweight="bold")
+    xs = np.linspace(0, xmax, 200)
+    ds = np.sort(d)
+    ax[1].plot(xs, 100 * (len(d) - np.searchsorted(ds, xs, side="left")) / len(d), color=C["cov"], lw=2)
+    for i, t in enumerate((10, 30, 100)):
+        if t <= xmax:
+            v = st[f"pct_ge{t}x"]
+            ax[1].plot([t], [v], "o", color=C["low"], ms=5)
+            ax[1].annotate(f"{t}x: {v:.1f}%", (t, v), textcoords="offset points", xytext=(6, 6 if i % 2 == 0 else -14), fontsize=8)
+    ax[1].set_ylim(0, 115); ax[1].set_yticks([0, 25, 50, 75, 100]); ax[0].set_xlim(0, xmax); ax[1].set_xlim(0, xmax); ax[1].set_xlabel("profundidade mínima X (x)"); ax[1].set_ylabel("% do genoma com ≥ X")
+    f80 = "NA" if st["fold80"] is None else f"{st['fold80']:.2f}"
+    ax[1].set_title(f"CV {st['cv']:.2f} · fold-80 {f80} · uniformidade {st['uniformity_pct']:.1f}%", loc="left", fontsize=9)
+    fig.tight_layout(); fig.savefig(path); plt.close(fig)

@@ -57,6 +57,9 @@ def test_end_to_end(tmp_path):
     assert rc == 0 and (out / "report.html").exists() and (out / "details.zip").exists()
     s = pd.read_csv(out / "summary.tsv", sep="\t").iloc[0]
     assert 150 < s.mean_depth < 260 and s.circular_support and s.pct_ge10 == 100
+    cst = pd.read_csv(out / "coverage_stats.tsv", sep="\t").iloc[0]
+    assert cst.pct_ge100x == 100 and 0 < cst.fold80 < 1.5 and cst.n_gaps == 0 and cst.p5_depth < cst.p95_depth
+    assert (out / "per_sample/Foo_bar_SRR9000001/coverage_stats.png").exists()
     sites = pd.read_csv(out / "heteroplasmy_sites.tsv", sep="\t")
     het = sites[sites["class"] == "HETEROPLASMIA"]
     assert list(het.pos) == [truth["het_pos"]]

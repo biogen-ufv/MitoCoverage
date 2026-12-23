@@ -65,6 +65,15 @@ def build(out: Path, summary_df, samples, overview_png, warnings, errors, versio
         elif sm["species_check"] == "SEM_INFO":
             parts.append(f"<p class='note'>espécie da biblioteca: {html.escape(sm['species_note'])}</p>")
         parts.append(img(s["cov_png"]))
+        c = s["cst"]
+        parts.append("<h3>Estatística de cobertura</h3>" + img(s["cst_png"]))
+        parts.append(table(__import__("pandas").DataFrame([{
+            "DP": round(c["sd_depth"], 1), "p5": c["p5_depth"], "p95": c["p95_depth"], "≥5x %": round(c["pct_ge5x"], 2),
+            "≥20x %": round(c["pct_ge20x"], 2), "≥50x %": round(c["pct_ge50x"], 2),
+            "fold-80": "NA" if c["fold80"] is None else round(c["fold80"], 2), "uniformidade %": round(c["uniformity_pct"], 1),
+            "regiões baixas": c["n_low_regions"], "pb baixas": c["low_region_bp"], "maior lacuna (pb)": c["longest_gap_bp"],
+            "pior janela 100pb": f"{c['min_window_mean']:.1f}x @ {c['min_window_start']}",
+            "r GC×prof.": "NA" if c["gc_depth_r"] is None else round(c["gc_depth_r"], 2)}])))
         parts.append("<h3>Heteroplasmia e divergência das reads</h3>" + img(s["het_png"]))
         res = s["res"]
         if not res.sites.empty:

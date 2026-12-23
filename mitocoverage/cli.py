@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import __version__, analysis, fetch, inputs, mapping, plots, report
+from . import __version__, analysis, coverage_stats, fetch, inputs, mapping, plots, report
 
 log = logging.getLogger("mitocoverage")
 
@@ -35,6 +35,10 @@ def parse_args(argv=None):
     p.add_argument("--zip", action="store_true", help="compacta per_sample/ em details.zip")
     p.add_argument("-v", "--verbose", action="store_true")
     return p.parse_args(argv)
+
+
+EXTRA_STATS = ["p5_depth", "p95_depth", "pct_ge5x", "pct_ge20x", "pct_ge50x", "fold80", "uniformity_pct", "longest_gap_bp",
+               "n_low_regions", "low_region_bp", "min_window_mean", "min_window_start", "gc_depth_r"]
 
 
 def run_job(job, a, work: Path, out: Path, nuclear: Path | None):
@@ -64,13 +68,17 @@ def run_job(job, a, work: Path, out: Path, nuclear: Path | None):
     sd.mkdir(parents=True, exist_ok=True)
     plots.coverage_fig(res, f"{job.species} ({job.sra})", sd / "coverage.png")
     plots.hetero_fig(res, f"{job.species} ({job.sra})", sd / "heteroplasmy.png")
+    cst = coverage_stats.compute(res.depth.tolist(), job.genome.seq)
+    plots.coverage_stats_fig(res.depth, cst, f"{job.species} ({job.sra})", sd / "coverage_stats.png")
     pd.DataFrame({"pos": range(1, L + 1), "depth": res.depth}).to_csv(sd / "depth.tsv", sep="\t", index=False)
+    res.summary.update({k: cst[k] for k in EXTRA_STATS})
     res.summary.update(label=job.label, species=job.species, sra=job.sra, genome=job.genome.name,
                        platform=rclass, aligner=aligner, library_species=lib_name or "", library_taxid=lib_taxid or "",
                        species_check=sp_status, species_note=sp_note)
     return dict(species=job.species, sra=job.sra, genome=job.genome.name, platform=rclass, aligner=aligner,
                 n_reads=reads.n_spots or "?", summary=res.summary, res=res,
-                cov_png=sd / "coverage.png", het_png=sd / "heteroplasmy.png")
+                cov_png=sd / "coverage.png", het_png=sd / "heteroplasmy.png", cst_png=sd / "coverage_stats.png",
+                cst=cst)
 
 
 def numt_table(samples) -> pd.DataFrame:
@@ -117,9 +125,11 @@ def main(argv=None) -> int:
             "sd_depth", "min_depth", "max_depth", "cv", "pct_ge1", "pct_ge10", "pct_ge30", "pct_ge100", "uniformity_0.2x",
             "junction_reads", "circular_support", "n_gaps", "gap_bp", "n_alignments", "median_divergence",
             "n_heteroplasmy", "n_numt_sites", "n_linked_haplotype", "n_artifact_sites", "n_consensus_mismatch", "n_numt_regions_reads",
-            "n_breakpoints", "n_numt_blast", "numt_blocks"]
+            "n_breakpoints", "n_numt_blast", "numt_blocks"] + EXTRA_STATS
     summ = pd.DataFrame([s["summary"] for s in samples]).reindex(columns=cols)
     summ.to_csv(out / "summary.tsv", sep="\t", index=False)
+    coverage_stats.write_tsv(out / "coverage_stats.tsv", [
+        {"sample": s["summary"]["label"], "contig": s["genome"], **s["cst"]} for s in samples])
     sites = pd.concat([s["res"].sites.assign(sample=s["summary"]["label"]) for s in samples if len(s["res"].sites)] or
                       [pd.DataFrame()], ignore_index=True)
     sites.to_csv(out / "heteroplasmy_sites.tsv", sep="\t", index=False)
