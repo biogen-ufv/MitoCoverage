@@ -26,6 +26,8 @@ def parse_args(argv=None):
     p.add_argument("--nuclear", help="(opcional) genoma nuclear em FASTA, para BLAST de NUMTs")
     p.add_argument("--reads-dir", help="(opcional) pasta com <SRA>_1.fastq.gz/_2.fastq.gz ou <SRA>.fastq.gz; evita download")
     p.add_argument("--max-reads", type=int, default=5_000_000, help="máx. de reads (spots) baixadas por SRA; 0 = todas")
+    p.add_argument("--source", choices=["auto", "ncbi", "ena"], default="auto",
+                   help="origem das reads: auto = NCBI SRA (sra-tools) e, se falhar, ENA; ou só uma das duas")
     p.add_argument("--prefetch", type=int, default=3, help="amostras baixadas em paralelo enquanto a anterior é analisada")
     p.add_argument("--escalate-below", type=float, default=0,
                    help="se a profundidade média ficar abaixo disto (x) e a biblioteca tiver mais reads, baixa 4x mais e refaz (0 = desligado)")
@@ -75,7 +77,7 @@ def run_job(job, a, work: Path, out: Path, nuclear: Path | None, reads_future):
                      a.escalate_below, cap)
             for f in reads.files:
                 f.unlink(missing_ok=True)
-            reads = fetch.get_reads(job.sra, wd, cap, None)
+            reads = fetch.get_reads(job.sra, wd, cap, None, a.source)
             continue
         break
     if nuclear:                                   # BLAST uma vez, na versão final da análise
@@ -137,7 +139,7 @@ def main(argv=None) -> int:
     def prefetch(k):
         if k < len(jobs) and k not in futures:
             j = jobs[k]
-            futures[k] = pool.submit(fetch.get_reads, j.sra, work / j.label, a.max_reads or None, reads_dir)
+            futures[k] = pool.submit(fetch.get_reads, j.sra, work / j.label, a.max_reads or None, reads_dir, a.source)
 
     for k in range(max(1, a.prefetch)):
         prefetch(k)

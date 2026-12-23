@@ -10,6 +10,7 @@ Python + pysam/minimap2/samtools; empacotado como ferramenta Galaxy (`galaxy/mit
 - `--table`: CSV/TSV/XLSX com *espécie* e *SRA* (colunas detectadas pelo conteúdo/cabeçalho; vários SRAs por linha separados por `;`).
 - `--reads-dir`: usa `<SRA>_1.fastq.gz`/`_2.fastq.gz`/`<SRA>.fastq.gz` locais em vez de baixar.
 - `--max-reads` (padrão 5 milhões de spots), `--platform auto|short|hifi|ont`.
+- `--source auto|ncbi|ena`: auto tenta o NCBI SRA (`sra-tools`) e cai para o ENA (retomável, md5 não conferido); é a mesma ordem do MitoZilla, pois o ENA recusa conexões e corta transferências com frequência. A espécie e a plataforma vêm do NCBI RunInfo (ENA como reserva).
 - `--prefetch N` (padrão 3): bibliotecas baixadas em paralelo, à frente da análise. Os downloads do ENA são retomáveis (Range) e abandonam conexões lentas.
 - `--escalate-below X`: se a profundidade média ficar abaixo de X× e a biblioteca tiver mais reads, baixa 4× mais (até `--escalate-max`) e refaz só essa amostra.
 

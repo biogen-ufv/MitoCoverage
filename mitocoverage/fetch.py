@@ -1,8 +1,11 @@
 """Obtenção das reads: pasta local -> ENA (streaming parcial) -> sra-tools."""
 from __future__ import annotations
 
+import csv
 import gzip
+import io
 import logging
+import re
 import shutil
 import subprocess
 import threading
@@ -12,6 +15,7 @@ import urllib.request
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
 
@@ -44,7 +48,7 @@ def _open_url(url: str, timeout=60):
 def ena_metadata(acc: str) -> dict:
     q = urllib.parse.urlencode({
         "accession": acc, "result": "read_run", "format": "tsv",
-        "fields": "run_accession,instrument_platform,instrument_model,library_layout,fastq_ftp,fastq_bytes,read_count",
+        "fields": "run_accession,instrument_platform,instrument_model,library_layout,fastq_ftp,fastq_bytes,read_count,scientific_name,tax_id",
     })
     with _open_url(f"{ENA}?{q}") as r:
         lines = r.read().decode().strip().splitlines()
@@ -53,18 +57,44 @@ def ena_metadata(acc: str) -> dict:
     return dict(zip(lines[0].split("\t"), lines[1].split("\t")))
 
 
-def library_species(acc: str):
-    """(nome científico, tax_id) registrados no ENA/SRA para a corrida; (None, None) se indisponível."""
-    q = urllib.parse.urlencode({"accession": acc, "result": "read_run", "format": "tsv",
-                                "fields": "run_accession,scientific_name,tax_id"})
+NCBI_RUNINFO = "https://trace.ncbi.nlm.nih.gov/Traces/sra-db-be/runinfo"
+
+
+@lru_cache(maxsize=None)
+def run_info(acc: str) -> dict:
+    """Metadados da corrida: NCBI SRA RunInfo primeiro (mesma fonte dos downloads), ENA como reserva.
+    Chaves: platform, model, layout, spots, scientific_name, tax_id. Vazio se nenhuma fonte responder."""
+    for attempt in range(2):
+        try:
+            with _open_url(f"{NCBI_RUNINFO}?{urllib.parse.urlencode({'acc': acc})}", timeout=30) as r:
+                rows = list(csv.DictReader(io.StringIO(r.read().decode("utf-8", "replace"))))
+            row = next((x for x in rows if (x.get("Run") or "").strip().upper() == acc), None)
+            if row:
+                spots = (row.get("spots") or "").strip()
+                return {"platform": (row.get("Platform") or "").strip(), "model": (row.get("Model") or "").strip(),
+                        "layout": (row.get("LibraryLayout") or "").strip(), "source": "NCBI",
+                        "spots": int(spots) if spots.isdigit() else None,
+                        "scientific_name": (row.get("ScientificName") or "").strip() or None,
+                        "tax_id": (row.get("TaxID") or "").strip() or None}
+            break                                      # NCBI respondeu, mas não conhece a corrida
+        except Exception as exc:
+            log.warning("%s: NCBI RunInfo indisponível (%s)", acc, exc)
+            time.sleep(3)
     try:
-        with _open_url(f"{ENA}?{q}", timeout=30) as r:
-            lines = r.read().decode().strip().splitlines()
-        row = dict(zip(lines[0].split("\t"), lines[1].split("\t")))
-        return row.get("scientific_name") or None, row.get("tax_id") or None
+        m = ena_metadata(acc)
+        return {"platform": m.get("instrument_platform", ""), "model": m.get("instrument_model", ""),
+                "layout": m.get("library_layout", ""), "source": "ENA",
+                "spots": int(m["read_count"]) if m.get("read_count", "").isdigit() else None,
+                "scientific_name": m.get("scientific_name") or None, "tax_id": m.get("tax_id") or None}
     except Exception as exc:
-        log.warning("%s: não consegui obter a espécie registrada (%s)", acc, exc)
-        return None, None
+        log.warning("%s: não consegui os metadados da corrida (%s)", acc, exc)
+        return {}
+
+
+def library_species(acc: str):
+    """(nome científico, tax_id) registrados no SRA para a corrida; (None, None) se indisponível."""
+    m = run_info(acc)
+    return m.get("scientific_name"), m.get("tax_id")
 
 
 def normalize_platform(platform: str, model: str = "") -> str:
@@ -196,33 +226,48 @@ def fetch_ena(acc: str, dest: Path, max_reads: Optional[int]) -> Reads:
     return Reads(acc, files, platform, is_paired, n, "ENA", total_reads or None)
 
 
-def fetch_sratools(acc: str, dest: Path, max_reads: Optional[int]) -> Reads:
+def fetch_sratools(acc: str, dest: Path, max_reads: Optional[int], tries: int = 3) -> Reads:
+    """NCBI SRA via sra-tools: fastq-dump -X para as primeiras N reads; fasterq-dump para a corrida inteira.
+    Devolve FASTQ puro (lido uma vez e apagado: recomprimir seria uma passada inteira à toa)."""
     tool = shutil.which("fastq-dump") if max_reads else (shutil.which("fasterq-dump") or shutil.which("fastq-dump"))
     if not tool:
         raise FetchError(f"{acc}: sra-tools não instalado")
-    tmp = dest / f"{acc}_sra"
-    tmp.mkdir(parents=True, exist_ok=True)
-    cmd = [tool, "--split-3", "--skip-technical", "-O", str(tmp)]
-    if Path(tool).name == "fastq-dump" and max_reads:
-        cmd += ["-X", str(max_reads)]
-    elif Path(tool).name == "fasterq-dump":
-        cmd += ["-t", str(tmp)]
-    proc = subprocess.run(cmd + [acc], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if proc.returncode:
-        raise FetchError(f"{acc}: {Path(tool).name} falhou: {proc.stdout[-300:]}")
-    fq = sorted(tmp.glob(f"{acc}*.fastq"))
+    name = Path(tool).name
+    info = run_info(acc)
+    err = ""
+    for attempt in range(1, tries + 1):
+        tmp = dest / f"{acc}_sra"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True, exist_ok=True)
+        cmd = [tool, "--split-3", "--skip-technical", "-O", str(tmp)]
+        if name == "fastq-dump" and max_reads:
+            cmd += ["-X", str(max_reads)]
+        elif name == "fasterq-dump":
+            cmd += ["-t", str(tmp)]
+        log.info("%s: baixando do NCBI SRA com %s (%s, tentativa %d/%d)", acc, name,
+                 f"primeiras {max_reads} reads" if max_reads else "corrida inteira", attempt, tries)
+        proc = subprocess.run(cmd + [acc], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        fq = sorted(tmp.glob(f"{acc}*.fastq"))
+        if proc.returncode == 0 and fq:
+            break
+        err = (proc.stdout or "").strip()[-300:] or "sem FASTQ"
+        log.warning("%s: %s falhou (tentativa %d/%d): %s", acc, name, attempt, tries, err)
+        shutil.rmtree(tmp, ignore_errors=True)
+        time.sleep(10 * attempt)
+    else:
+        raise FetchError(f"{acc}: sra-tools falhou {tries} vezes: {err}")
     pair = [f for f in fq if f.name.endswith(("_1.fastq", "_2.fastq"))]
     use, paired = (pair, True) if len(pair) == 2 else ([f for f in fq if f.name == f"{acc}.fastq"] or fq[:1], False)
-    if not use:
-        raise FetchError(f"{acc}: sra-tools não gerou FASTQ")
     files = []
     for f in use:
-        g = dest / (f.name + ".gz")
-        with open(f, "rb") as fi, gzip.open(g, "wb", compresslevel=1) as fo:
-            shutil.copyfileobj(fi, fo)
+        g = dest / f.name
+        f.replace(g)
         files.append(g)
     shutil.rmtree(tmp, ignore_errors=True)
-    return Reads(acc, files, "UNKNOWN", paired, None, "sra-tools")
+    m = re.search(r"Written (\d+) spots", proc.stdout or "")
+    n = int(m.group(1)) if m else sum(1 for _ in open(files[0], "rb")) // 4
+    return Reads(acc, files, normalize_platform(info.get("platform", ""), info.get("model", "")), paired, n,
+                 "NCBI SRA", info.get("spots"))
 
 
 def find_local(acc: str, reads_dir: Path) -> Optional[Reads]:
@@ -235,14 +280,24 @@ def find_local(acc: str, reads_dir: Path) -> Optional[Reads]:
     return None
 
 
-def get_reads(acc: str, dest: Path, max_reads: Optional[int], reads_dir: Optional[Path] = None) -> Reads:
+def get_reads(acc: str, dest: Path, max_reads: Optional[int], reads_dir: Optional[Path] = None,
+              source: str = "auto") -> Reads:
+    """Reads de uma corrida. `source`: auto = arquivos locais -> NCBI SRA (sra-tools) -> ENA (retomável);
+    a mesma ordem do MitoZilla, porque o ENA recusa conexões e corta transferências com frequência."""
     dest.mkdir(parents=True, exist_ok=True)
     if reads_dir:
         local = find_local(acc, Path(reads_dir))
         if local:
             return local
-    try:
-        return fetch_ena(acc, dest, max_reads)
-    except Exception as exc:
-        log.warning("%s: ENA indisponível (%s); tentando sra-tools", acc, exc)
-        return fetch_sratools(acc, dest, max_reads)
+    order = {"ncbi": [fetch_sratools], "ena": [fetch_ena]}.get(source, [fetch_sratools, fetch_ena])
+    if source == "auto" and not (shutil.which("fastq-dump") or shutil.which("fasterq-dump")):
+        order = [fetch_ena]
+    errors = []
+    for fn in order:
+        try:
+            return fn(acc, dest, max_reads)
+        except Exception as exc:
+            errors.append(str(exc))
+            if fn is not order[-1]:
+                log.warning("%s: %s; tentando %s", acc, exc, "ENA" if order[-1] is fetch_ena else "sra-tools")
+    raise FetchError(" | ".join(errors))
