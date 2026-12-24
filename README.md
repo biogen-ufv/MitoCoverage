@@ -3,7 +3,39 @@
 Coverage of assembled mitogenomes measured with the reads of the SRA library they came from, with detection of **NUMTs**
 and **heteroplasmy**. Python + pysam/minimap2/samtools; packaged as a Galaxy tool (`galaxy/mitocoverage.xml`).
 
+## Installation (standalone, without Galaxy)
+
+External tools (on `PATH`): `minimap2`, `samtools`, `blast` (`blastn`, `makeblastdb`; for the NUMT BLAST) and `sra-tools`
+(`fastq-dump`; downloads from NCBI SRA, ENA is the fallback). `bwa` is an optional fallback aligner for short reads.
+With Conda:
+
+    conda create -n mitocoverage -c conda-forge -c bioconda python=3.10 minimap2 samtools blast sra-tools pysam
+    conda activate mitocoverage
+    git clone https://github.com/biogen-ufv/MitoCoverage && cd MitoCoverage
+    pip install .            # pandas, numpy, scipy, matplotlib, openpyxl, pysam are installed as Python dependencies
+
+Check it works (the tests simulate a genome, reads, a heteroplasmy and a NUMT; no network needed):
+
+    pip install pytest && pytest tests
+
 ## Usage
+
+Minimal run (the table has the species name and the SRA run of each mitogenome in the multi-FASTA):
+
+    mitocoverage --fasta mitogenomes.fasta --table species.csv -o out/ --threads 8
+    # then open out/report.html
+
+`species.csv` example:
+
+    species,sra
+    Syngnathus_scovelli,SRR1234567
+    Danio_rerio,SRR7654321;SRR7654322
+
+The first run also downloads the nuclear genome of each species from NCBI into `~/.cache/mitocoverage/genomes`
+(`--genome-cache` or `MITOCOVERAGE_GENOME_CACHE` change it); use `--no-nuclear-search` to skip it.
+
+Full form:
+
 
     mitocoverage --fasta mitogenomes.fasta --table species.xlsx -o out/ [--nuclear nuclear_genome.fa | --no-nuclear-search]
 
