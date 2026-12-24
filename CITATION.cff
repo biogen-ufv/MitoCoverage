@@ -1,15 +1,25 @@
 cff-version: 1.2.0
 message: "If you use MitoCoverage, please cite it as below."
 title: "MitoCoverage"
-abstract: "Coverage of assembled mitogenomes measured with the reads of the SRA library they came from, with detection of NUMTs and heteroplasmy."
-version: 0.7.0
-repository-code: "https://github.com/biogen-ufv/MitoCoverage"
+type: software
 authors:
   - family-names: Pasa
     given-names: Rubens
-  - family-names: Menegídio
+    affiliation: Universidade Federal de Viçosa
+    orcid: "https://orcid.org/0000-0002-3513-4071"
+  - family-names: Menegidio
     given-names: Fabiano
+    affiliation: Universidade de Mogi das Cruzes
+    orcid: "https://orcid.org/0000-0002-4705-8352"
   - family-names: Garcia
     given-names: Caroline
-  - family-names: Kavalco
-    given-names: Karine Frehner
+    affiliation: Universidade Estadual do Sudoeste da Bahia
+    orcid: "https://orcid.org/0000-0002-5639-0111"
+  - family-names: Frehner Kavalco
+    given-names: Karine
+    affiliation: Universidade Federal de Viçosa
+    orcid: "https://orcid.org/0000-0002-4955-2792"
+version: 0.7.0
+repository-code: "https://github.com/biogen-ufv/MitoCoverage"
+abstract: >-
+  Coverage of assembled mitogenomes measured with the reads of the SRA library they came from, with detection of NUMTs and heteroplasmy.

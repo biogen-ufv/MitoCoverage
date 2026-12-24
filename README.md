@@ -5,7 +5,7 @@ and **heteroplasmy**. Python + pysam/minimap2/samtools; packaged as a Galaxy too
 
 ## Authors
 
-Rubens Pasa, Fabiano Menegídio, Caroline Garcia and Karine Frehner Kavalco.
+Rubens Pasa, Fabiano Menegidio, Caroline Garcia and Karine Frehner Kavalco (affiliations and ORCIDs in `CITATION.cff`).
 
 ## Installation (standalone, without Galaxy)
 
