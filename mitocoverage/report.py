@@ -67,6 +67,10 @@ def build(out: Path, summary_df, samples, overview_png, warnings, errors, versio
                      f"reads across the circular junction: {sm['junction_reads']}</p>")
         if sm.get("status_reason"):
             parts.append(f"<p class='note'><b>Reason for status {sm['status']}:</b> {html.escape(str(sm['status_reason']))}</p>")
+        if sm.get("nuclear_genome"):
+            parts.append(f"<p class='note'>NUMT BLAST against the nuclear genome {html.escape(str(sm['nuclear_genome']))}: {sm['n_numt_blast']} hits.</p>")
+        elif sm.get("nuclear_note"):
+            parts.append(f"<p class='note'>NUMT BLAST skipped: {html.escape(str(sm['nuclear_note']))}.</p>")
         if sm["n_spikes"]:
             parts.append(f"<p class='warn'>⚠ Depth spike: {sm['spike_bp']} bp at up to {sm['spike_max_fold']:.0f}x the median depth"
                          + (f" matching the <b>{html.escape(sm['spike_adapter'])}</b> adapter (an adapter inside the assembly: trim it)"

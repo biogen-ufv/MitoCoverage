@@ -5,7 +5,7 @@ and **heteroplasmy**. Python + pysam/minimap2/samtools; packaged as a Galaxy too
 
 ## Usage
 
-    mitocoverage --fasta mitogenomes.fasta --table species.xlsx -o out/ [--nuclear nuclear_genome.fa]
+    mitocoverage --fasta mitogenomes.fasta --table species.xlsx -o out/ [--nuclear nuclear_genome.fa | --no-nuclear-search]
 
 - `--table`: CSV/TSV/XLSX with *species* and *SRA* (columns are detected from content/header; several runs per row are
   separated by `;`). The format is detected from the file content, so Galaxy `.dat` datasets work.
@@ -37,7 +37,11 @@ Outputs: `report.html`, `summary.tsv`, `coverage_stats.tsv`, `heteroplasmy_sites
    (`status_reason`): FAIL = mean depth <10x or <90% of the genome at >=10x.
 4. Heteroplasmy: minor allele vs. sequencing error (binomial + FDR), strand bias, homopolymers.
 5. NUMTs: (i) blocks of >=3 linked low-frequency variants on the same reads, (ii) windows with an excess of divergent reads
-   (NM/aligned length), (iii) recurrent clipping, (iv) BLAST against the nuclear genome, if given.
+   (NM/aligned length), (iii) recurrent clipping, (iv) BLAST against the species' nuclear genome. Unless `--nuclear` gives a FASTA or `--no-nuclear-search` is set, the
+   assembly of the library's species is looked up at NCBI Datasets (reference/representative first, then the best
+   assembly level and N50, up to `--nuclear-max-gb`, default 6), downloaded once into `--genome-cache`
+   (`MITOCOVERAGE_GENOME_CACHE`, default `~/.cache/mitocoverage/genomes`), mitochondrial records are removed and a BLAST
+   database is built. Species without an assembly (or any failure) are skipped with a note (`nuclear_note` in the report).
 
 Depth spikes (regions >20x the median depth: an adapter inside the assembly, high-copy repeats) are listed in
 `depth_spikes.tsv`, flagged in the status, and the mean depth is also reported without them (`mean_depth_no_spike`).

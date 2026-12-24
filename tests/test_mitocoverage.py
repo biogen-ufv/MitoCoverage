@@ -42,7 +42,7 @@ def test_nothing_matches_gives_empty_report(tmp_path):
     (tmp_path / "g.fa").write_text(">NC_1 Foo bar\nACGT\n")
     (tmp_path / "t.csv").write_text("sp,sra\nOutra especie,SRR123456\n")
     out = tmp_path / "out"
-    assert cli.main(["--fasta", str(tmp_path / "g.fa"), "--table", str(tmp_path / "t.csv"), "-o", str(out)]) == 0
+    assert cli.main(["--fasta", str(tmp_path / "g.fa"), "--table", str(tmp_path / "t.csv"), "-o", str(out), "--no-nuclear-search"]) == 0
     assert "nothing to analyse" in (out / "report.html").read_text()
 
 
@@ -53,7 +53,7 @@ def test_end_to_end(tmp_path):
     truth = simulate.simulate(tmp_path / "sim", depth=200)
     out = tmp_path / "out"
     rc = cli.main(["--fasta", str(tmp_path / "sim/genomes.fasta"), "--table", str(tmp_path / "sim/species.csv"),
-                   "--reads-dir", str(tmp_path / "sim"), "-o", str(out), "--zip"])
+                   "--reads-dir", str(tmp_path / "sim"), "-o", str(out), "--zip", "--no-nuclear-search"])
     assert rc == 0 and (out / "report.html").exists() and (out / "details.zip").exists()
     s = pd.read_csv(out / "summary.tsv", sep="\t").iloc[0]
     assert 150 < s.mean_depth < 260 and s.circular_support and s.pct_ge10 == 100
@@ -176,3 +176,26 @@ def test_grade_uses_depth_without_spike():
                 circular_support=True, n_consensus_mismatch=0)
     st, why = analysis.grade(base)
     assert st == "FAIL" and "depth spike" in why and "TruSeq" in why
+
+
+def test_choose_assembly_prefers_reference_and_skips_big_or_missing():
+    from mitocoverage import nuclear
+    def rep(acc, cat, level, size, n50, status="current"):
+        return {"accession": acc, "assembly_info": {"refseq_category": cat, "assembly_level": level, "assembly_status": status,
+                                                    "assembly_name": "x"}, "assembly_stats": {"total_sequence_length": str(int(size)), "contig_n50": int(n50)}}
+    reps = [rep("GCA_1.1", "na", "Chromosome", 1e9, 5e7), rep("GCF_2.1", "reference genome", "Scaffold", 1e9, 1e6),
+            rep("GCA_3.1", "na", "Complete Genome", 9e9, 1e8), rep("GCA_4.1", "na", "Chromosome", 1e9, 1e7, status="suppressed")]
+    assert nuclear.choose_assembly(reps, int(6e9))["accession"] == "GCF_2.1"
+    assert nuclear.choose_assembly([reps[2]], int(6e9)) is None
+    assert nuclear.choose_assembly([], int(6e9)) is None
+    assert nuclear.ftp_url(reps[1] | {"accession": "GCF_024217435.2", "assembly_info": {"assembly_name": "RoL Ssco 1.2"}}).endswith(
+        "GCF/024/217/435/GCF_024217435.2_RoL_Ssco_1.2/GCF_024217435.2_RoL_Ssco_1.2_genomic.fna.gz")
+
+
+def test_species_without_assembly_is_skipped(tmp_path, monkeypatch):
+    from mitocoverage import nuclear
+    monkeypatch.setattr(nuclear, "find_assembly", lambda taxon, max_gb: None)
+    ng = nuclear.get_nuclear_genome("12345", tmp_path)
+    assert ng.db is None and "no nuclear genome" in ng.reason
+    monkeypatch.setattr(nuclear, "find_assembly", lambda taxon, max_gb: (_ for _ in ()).throw(RuntimeError("offline")))
+    assert nuclear.get_nuclear_genome("12345", tmp_path).db is None

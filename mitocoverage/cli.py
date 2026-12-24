@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shutil
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import __version__, analysis, coverage_stats, fetch, inputs, mapping, plots, report
+from . import nuclear as nuclear_mod
 
 log = logging.getLogger("mitocoverage")
 
@@ -23,7 +25,12 @@ def parse_args(argv=None):
     p.add_argument("--fasta", required=True, help="multi-FASTA with the mitogenomes")
     p.add_argument("--table", required=True, help="CSV/TSV/XLSX: species + SRA")
     p.add_argument("-o", "--out", required=True)
-    p.add_argument("--nuclear", help="(optional) nuclear genome FASTA, for BLAST of NUMTs")
+    p.add_argument("--nuclear", help="nuclear genome FASTA to BLAST the mitogenome against, instead of fetching the species' genome")
+    p.add_argument("--no-nuclear-search", action="store_true",
+                   help="do not look for the species' nuclear genome assembly at NCBI (BLAST of NUMTs is skipped)")
+    p.add_argument("--genome-cache", default=os.environ.get("MITOCOVERAGE_GENOME_CACHE", "~/.cache/mitocoverage/genomes"),
+                   help="where nuclear genomes (BLAST databases) are kept between runs")
+    p.add_argument("--nuclear-max-gb", type=float, default=6.0, help="skip genome assemblies larger than this (Gb)")
     p.add_argument("--reads-dir", help="(optional) folder with <SRA>_1.fastq.gz/_2.fastq.gz or <SRA>.fastq.gz; skips the download")
     p.add_argument("--max-reads", type=int, default=5_000_000, help="max reads (spots) downloaded per SRA; 0 = all")
     p.add_argument("--source", choices=["auto", "ncbi", "ena"], default="auto",
@@ -80,11 +87,23 @@ def run_job(job, a, work: Path, out: Path, nuclear: Path | None, reads_future):
             reads = fetch.get_reads(job.sra, wd, cap, None, a.source)
             continue
         break
+    nuc_acc, nuc_note = "", ""
+    if not nuclear and not a.no_nuclear_search:   # the species' own nuclear genome, if NCBI has an assembly
+        ng = nuclear_mod.get_nuclear_genome(lib_taxid or lib_name or job.species, Path(a.genome_cache).expanduser(), a.nuclear_max_gb)
+        nuclear, nuc_acc, nuc_note = ng.db, ng.accession, ng.reason
+        if not ng.db:
+            log.info("%s: BLAST of NUMTs skipped: %s", job.sra, ng.reason)
+    elif nuclear:
+        nuc_acc = Path(nuclear).name
     if nuclear:                                   # BLAST once, on the final version of the analysis
         single = wd / "mito.fa"
         single.write_text(f">mito\n{job.genome.seq}\n")
-        res.blast = analysis.blast_numts(single, nuclear)
-        res.summary["n_numt_blast"] = len(res.blast)
+        try:
+            res.blast = analysis.blast_numts(single, nuclear, threads=a.threads)
+            res.summary["n_numt_blast"] = len(res.blast)
+        except Exception as exc:  # noqa: BLE001 - BLAST problems never fail the sample
+            nuc_note = f"BLAST failed ({exc})"
+            log.warning("%s: %s", job.sra, nuc_note)
     sd = out / "per_sample" / job.label
     sd.mkdir(parents=True, exist_ok=True)
     plots.coverage_fig(res, f"{job.species} ({job.sra})", sd / "coverage.png")
@@ -95,7 +114,8 @@ def run_job(job, a, work: Path, out: Path, nuclear: Path | None, reads_future):
     res.summary.update({k: cst[k] for k in EXTRA_STATS})
     res.summary.update(label=job.label, species=job.species, sra=job.sra, genome=job.genome.name,
                        platform=rclass, aligner=aligner, library_species=lib_name or "", library_taxid=lib_taxid or "",
-                       species_check=sp_status, species_note=sp_note)
+                       species_check=sp_status, species_note=sp_note,
+                       nuclear_genome=nuc_acc, nuclear_note=nuc_note)
     return dict(species=job.species, sra=job.sra, genome=job.genome.name, platform=rclass, aligner=aligner,
                 n_reads=reads.n_spots or "?", summary=res.summary, res=res,
                 cov_png=sd / "coverage.png", het_png=sd / "heteroplasmy.png", cst_png=sd / "coverage_stats.png",
@@ -160,7 +180,7 @@ def main(argv=None) -> int:
             "sd_depth", "min_depth", "max_depth", "cv", "pct_ge1", "pct_ge10", "pct_ge30", "pct_ge100", "uniformity_0.2x",
             "junction_reads", "circular_support", "n_gaps", "gap_bp", "n_alignments", "median_divergence",
             "n_heteroplasmy", "n_numt_sites", "n_linked_haplotype", "n_artifact_sites", "n_consensus_mismatch", "n_numt_regions_reads",
-            "n_breakpoints", "n_numt_blast", "numt_blocks", "n_possible_mixture", "mixture_maf_median", "n_spikes",
+            "n_breakpoints", "n_numt_blast", "nuclear_genome", "numt_blocks", "n_possible_mixture", "mixture_maf_median", "n_spikes",
             "spike_bp", "spike_max_fold", "spike_adapter", "mean_depth_no_spike"] + EXTRA_STATS
     summ = pd.DataFrame([s["summary"] for s in samples]).reindex(columns=cols)
     summ.to_csv(out / "summary.tsv", sep="\t", index=False)

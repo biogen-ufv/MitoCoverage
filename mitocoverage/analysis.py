@@ -319,15 +319,22 @@ def classify(sites: pd.DataFrame, block_sizes: dict, numt_min_block=3, numt_max_
     return sites
 
 
-def blast_numts(mito_fa: Path, nuclear_fa: Path, min_len=100, min_id=80.0) -> pd.DataFrame:
+def _is_blast_db(p: Path) -> bool:
+    return any(Path(str(p) + ext).exists() for ext in (".nsq", ".00.nsq", ".ndb"))
+
+
+def blast_numts(mito_fa: Path, nuclear: Path, min_len=100, min_id=80.0, threads: int = 1) -> pd.DataFrame:
+    """BLAST of the mitogenome against a nuclear genome (a FASTA, or a BLAST database prefix)."""
     cols = "qstart qend sstart send length pident evalue bitscore sseqid"
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "b.tsv"
-        cmd = ["blastn", "-query", str(mito_fa), "-subject", str(nuclear_fa), "-evalue", "1e-10",
+        target = ["-db", str(nuclear), "-num_threads", str(threads), "-max_target_seqs", "2000"] if _is_blast_db(nuclear) \
+            else ["-subject", str(nuclear)]
+        cmd = ["blastn", "-query", str(mito_fa), *target, "-evalue", "1e-10",
                "-outfmt", f"6 {cols}", "-out", str(out), "-dust", "no"]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode:
-            raise RuntimeError(f"blastn falhou: {p.stderr[-200:]}")
+            raise RuntimeError(f"blastn failed: {p.stderr[-200:]}")
         df = pd.read_csv(out, sep="\t", names=cols.split()) if out.stat().st_size else pd.DataFrame(columns=cols.split())
     df = df[(df.length >= min_len) & (df.pident >= min_id)]
     df = df.rename(columns={"sseqid": "nuclear_contig", "qstart": "mito_start", "qend": "mito_end"})

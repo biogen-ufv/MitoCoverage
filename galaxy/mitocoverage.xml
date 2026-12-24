@@ -1,4 +1,4 @@
-<tool id="mitocoverage" name="MitoCoverage" version="0.6.0" profile="22.05">
+<tool id="mitocoverage" name="MitoCoverage" version="0.7.0" profile="22.05">
     <description>Cobertura de mitogenomas pelas reads do SRA, NUMTs e heteroplasmia</description>
     <requirements>
         <!-- single pre-built environment: /tool_deps/_conda/envs/__mitocoverage_deps@1.0
@@ -21,6 +21,10 @@
             #if $nuclear:
                 --nuclear '$nuclear'
             #end if
+            #if $no_nuclear_search:
+                --no-nuclear-search
+            #end if
+            --genome-cache /export/mitocoverage_genomes
             #if $adv.min_depth:
                 --min-depth $adv.min_depth
             #end if
@@ -66,7 +70,9 @@
             <option value="ont">Long, noisy (Nanopore)</option>
         </param>
         <param name="nuclear" type="data" format="fasta" optional="true" label="Nuclear genome (optional)"
-               help="If given, NUMTs are also located by BLAST of the mitogenome against the nuclear genome."/>
+               help="By default MitoCoverage looks up the species' nuclear genome assembly at NCBI (reference or best assembly, up to 6 Gb), downloads it once (cached) and locates NUMTs by BLAST of the mitogenome against it; species without an assembly are skipped. Give a FASTA here to use your own genome instead."/>
+        <param name="no_nuclear_search" type="boolean" truevalue="true" falsevalue="" checked="false"
+               label="Do not look for the nuclear genome at NCBI" help="Skips the BLAST of NUMTs unless a nuclear genome FASTA is given."/>
         <param name="no_species_check" type="boolean" truevalue="true" falsevalue="" checked="false"
                label="Do not check the species registered in the SRA" help="By default the library species (NCBI SRA) is compared with the sheet and the FASTA, and any mismatch is annotated."/>
         <section name="adv" title="Advanced parameters" expanded="false">
@@ -104,7 +110,7 @@ from (SRA), and looks for NUMTs and heteroplasmy.
 4. **Heteroplasmy**: sites whose minor allele is above the sequencing error (binomial, 1% FDR), on both strands and
    outside homopolymers.
 5. **NUMTs**: low-frequency variants whose alternative alleles appear on the same reads (paralogous haplotype),
-   windows with an excess of divergent reads, recurrent clipping points and, optionally, BLAST against the nuclear genome.
+   windows with an excess of divergent reads, recurrent clipping points and BLAST against the species' nuclear genome (found automatically at NCBI; skipped when the species has no assembly).
 
 **Depth spikes**: regions with depth >20x the median (e.g. an adapter inside the assembly, a high-copy repeat) are listed and
 flagged; known adapters are named, and the mean depth is also given without the spike.
@@ -115,7 +121,7 @@ mixed sample or contamination), not as heteroplasmy.
 **Site classes**: HETEROPLASMY, POSSIBLE_MIXTURE, NUMT_SUSPECT (linked block, minor-allele frequency <= 20%), LINKED_HAPLOTYPE (linked
 block at higher frequency: abundant paralog or a real haplotype), ARTIFACT (not significant, strand bias or homopolymer).
 
-**Limitations**: without a nuclear genome, recent NUMTs (<2% divergence) cannot be told apart from heteroplasmy;
+**Limitations**: without a nuclear genome (none available for the species), recent NUMTs (<2% divergence) cannot be told apart from heteroplasmy;
 with ONT reads heteroplasmy is only reliable at high frequencies. Libraries with few reads or that were not sequenced
 for the mitogenome (e.g. targeted capture) end up with low coverage whatever the download limit is.
     ]]></help>
