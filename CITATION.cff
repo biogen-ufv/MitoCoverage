@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use MitoCoverage, please cite it as below."
+title: "MitoCoverage"
+abstract: "Coverage of assembled mitogenomes measured with the reads of the SRA library they came from, with detection of NUMTs and heteroplasmy."
+version: 0.7.0
+repository-code: "https://github.com/biogen-ufv/MitoCoverage"
+authors:
+  - family-names: Pasa
+    given-names: Rubens
+  - family-names: Menegídio
+    given-names: Fabiano
+  - family-names: Garcia
+    given-names: Caroline
+  - family-names: Kavalco
+    given-names: Karine Frehner

@@ -3,6 +3,10 @@
 Coverage of assembled mitogenomes measured with the reads of the SRA library they came from, with detection of **NUMTs**
 and **heteroplasmy**. Python + pysam/minimap2/samtools; packaged as a Galaxy tool (`galaxy/mitocoverage.xml`).
 
+## Authors
+
+Rubens Pasa, Fabiano Menegídio, Caroline Garcia and Karine Frehner Kavalco.
+
 ## Installation (standalone, without Galaxy)
 
 External tools (on `PATH`): `minimap2`, `samtools`, `blast` (`blastn`, `makeblastdb`; for the NUMT BLAST) and `sra-tools`

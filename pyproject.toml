@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mitocoverage"
 version = "0.7.0"
-description = "Cobertura, NUMTs e heteroplasmia de mitogenomas a partir de reads do SRA"
+description = "Coverage, NUMTs and heteroplasmy of mitogenomes from the SRA reads they were assembled from"
+authors = [{name = "Rubens Pasa"}, {name = "Fabiano Menegídio"}, {name = "Caroline Garcia"}, {name = "Karine Frehner Kavalco"}]
 requires-python = ">=3.9"
 dependencies = ["pysam", "pandas", "numpy", "scipy", "matplotlib", "openpyxl"]
 
