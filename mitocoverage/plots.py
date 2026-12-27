@@ -33,7 +33,7 @@ def coverage_fig(res, title, path):
                        xytext=(4, -12), textcoords="offset points", fontsize=7, color="#7a0019")
     ax[0].set_ylabel("depth (log)" if wide else "depth")
     ax[0].set_title(title, loc="left", fontweight="bold")
-    # trilha de eventos
+    # event track
     a = ax[1]
     a.set_ylim(0, 3); a.set_yticks([0.5, 1.5, 2.5]); a.set_yticklabels(["breakpoints", "NUMT", "heteropl."])
     if not res.sites.empty:
@@ -88,7 +88,7 @@ def overview_fig(summaries, path):
     ax[0].barh(y, [s["mean_depth"] for s in summaries], color=cols); ax[0].set_xscale("symlog")
     ax[0].set_title("mean depth (x)", loc="left")
     ax[1].barh(y, [s["pct_ge10"] for s in summaries], color=C["cov"]); ax[1].set_xlim(0, 100)
-    ax[1].set_title("% do genoma ≥10x", loc="left")
+    ax[1].set_title("% of genome ≥10x", loc="left")
     ax[2].barh(y - .18, [s["n_heteroplasmy"] for s in summaries], .36, color=C["het"], label="heteroplasmy")
     ax[2].barh(y + .18, [s["n_numt_sites"] for s in summaries], .36, color=C["numt"], label="NUMT suspect")
     ax[2].legend(frameon=False, fontsize=8); ax[2].set_title("sites", loc="left")

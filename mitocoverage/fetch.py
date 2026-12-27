@@ -37,7 +37,7 @@ class Reads:
     paired: bool
     n_spots: Optional[int] = None
     source: str = ""
-    total_spots: Optional[int] = None     # reads da biblioteca inteira (ENA), se conhecido
+    total_spots: Optional[int] = None     # reads of the whole library (ENA), if known
 
 
 def _open_url(url: str, timeout=60):

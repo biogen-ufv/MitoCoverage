@@ -1,5 +1,5 @@
-<tool id="mitocoverage" name="MitoCoverage" version="0.7.0" profile="22.05">
-    <description>Cobertura de mitogenomas pelas reads do SRA, NUMTs e heteroplasmia</description>
+<tool id="mitocoverage" name="MitoCoverage" version="0.7.1" profile="22.05">
+    <description>Coverage of assembled mitogenomes by their SRA reads, NUMTs and heteroplasmy</description>
     <requirements>
         <!-- single pre-built environment: /tool_deps/_conda/envs/__mitocoverage_deps@1.0
              (python 3.10, pysam, pandas, scipy, matplotlib, openpyxl, minimap2, samtools, blast, sra-tools) -->
