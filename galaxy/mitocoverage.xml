@@ -1,4 +1,4 @@
-<tool id="mitocoverage" name="MitoCoverage" version="0.7.1" profile="22.05">
+<tool id="mitocoverage" name="MitoCoverage" version="0.8.0" profile="22.05">
     <description>Coverage of assembled mitogenomes by their SRA reads, NUMTs and heteroplasmy</description>
     <requirements>
         <!-- single pre-built environment: /tool_deps/_conda/envs/__mitocoverage_deps@1.0
@@ -24,7 +24,10 @@
             #if $no_nuclear_search:
                 --no-nuclear-search
             #end if
-            --genome-cache /export/mitocoverage_genomes
+            --genome-cache /export/genome_cache
+            #if $mito_reads:
+                --mito-reads
+            #end if
             #if $adv.min_depth:
                 --min-depth $adv.min_depth
             #end if
@@ -75,6 +78,9 @@
                label="Do not look for the nuclear genome at NCBI" help="Skips the BLAST of NUMTs unless a nuclear genome FASTA is given."/>
         <param name="no_species_check" type="boolean" truevalue="true" falsevalue="" checked="false"
                label="Do not check the species registered in the SRA" help="By default the library species (NCBI SRA) is compared with the sheet and the FASTA, and any mismatch is annotated."/>
+        <param name="mito_reads" type="boolean" truevalue="true" falsevalue="" checked="false"
+               label="Output the reads that aligned to each mitogenome"
+               help="Both mates of every pair with a mate on the mitogenome, as FASTQ (a collection): mtDNA and NUMT reads together. They go straight into NumtTrace (parse, or screen with reads) without downloading the library again."/>
         <section name="adv" title="Advanced parameters" expanded="false">
             <param name="min_depth" type="integer" min="1" optional="true" label="Minimum depth to call heteroplasmy" help="Default: 100 (short), 30 (HiFi), 50 (ONT)."/>
             <param name="min_maf" type="float" min="0.001" max="0.5" optional="true" label="Minimum minor-allele frequency" help="Default: 0.02 (short), 0.05 (HiFi), 0.15 (ONT)."/>
@@ -90,6 +96,10 @@
         <data name="spikes" format="tabular" label="MitoCoverage: depth spikes"/>
         <data name="windows" format="tabular" label="MitoCoverage: coverage and divergence per window"/>
         <data name="details" format="zip" label="MitoCoverage: figures and per-position depth"/>
+        <collection name="mito_reads_out" type="list" label="MitoCoverage: reads on the mitogenome (mtDNA + NUMT)">
+            <filter>mito_reads</filter>
+            <discover_datasets pattern="(?P&lt;designation&gt;.+)\.fastq\.gz" directory="out/mito_reads" format="fastqsanger.gz"/>
+        </collection>
     </outputs>
     <help><![CDATA[
 **MitoCoverage** measures the coverage of already assembled mitogenomes using the reads of the library they came
@@ -119,7 +129,14 @@ flagged; known adapters are named, and the mean depth is also given without the 
 mixed sample or contamination), not as heteroplasmy.
 
 **Site classes**: HETEROPLASMY, POSSIBLE_MIXTURE, NUMT_SUSPECT (linked block, minor-allele frequency <= 20%), LINKED_HAPLOTYPE (linked
-block at higher frequency: abundant paralog or a real haplotype), ARTIFACT (not significant, strand bias or homopolymer).
+block at higher frequency: abundant paralog or a real haplotype), ARTIFACT (not significant, strand bias or homopolymer),
+CONSENSUS_MISMATCH (most reads carry another base than the assembly and no second allele: a base the library does not support,
+e.g. one the assembler took from a NUMT). The table has the sample and the genome (FASTA id) of each site.
+
+**With NumtTrace**: the sites table goes into NumtTrace *screen* ("MitoCoverage sites"): each NUMT-derived base NumtTrace finds
+in a mitogenome is checked against the reads of its own library. The optional read collection goes into NumtTrace *parse*
+or *screen* as reads. Nuclear genomes are kept in a folder shared with NumtTrace (one download serves both; a genome already
+there is preferred).
 
 **Limitations**: without a nuclear genome (none available for the species), recent NUMTs (<2% divergence) cannot be told apart from heteroplasmy;
 with ONT reads heteroplasmy is only reliable at high frequencies. Libraries with few reads or that were not sequenced

@@ -198,7 +198,7 @@ def build_jobs(fasta, table) -> Tuple[List[Job], List[str]]:
                 why = f" (ambiguous: {note})" if note else ""
                 warnings.append(f"'{species}' ({sra}): no genome in the multi-FASTA matches this name{why} - skipped")
                 continue
-            warnings.append(f"'{species}' ({sra}): {note} → genoma '{g.name}'")
+            warnings.append(f"'{species}' ({sra}): {note} → genome '{g.name}'")
         label = safe_label(f"{species}_{sra}")
         if label in used:
             continue

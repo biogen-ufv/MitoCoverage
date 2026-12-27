@@ -341,6 +341,30 @@ def blast_numts(mito_fa: Path, nuclear: Path, min_len=100, min_id=80.0, threads:
     return df.sort_values("mito_start").reset_index(drop=True)
 
 
+MISMATCH_MIN_DEPTH = 10      # reads at a position where their majority base is not the assembly's
+MISMATCH_MIN_FRAC = 0.7
+
+
+def add_consensus_mismatches(sites: pd.DataFrame, counts: np.ndarray, ref_seq: str) -> pd.DataFrame:
+    """Positions where most reads carry another base than the assembly but no minor allele was called
+    (so they are not in `sites`): class CONSENSUS_MISMATCH. The assembly took a base the library does
+    not support, e.g. a NUMT's base (numttrace screen --mitocoverage-sites checks its NUMT positions here)."""
+    tot = counts.sum(0)
+    depth = tot.sum(0)
+    maj = tot.argmax(0)
+    n_maj = tot[maj, np.arange(tot.shape[1])]
+    ref = np.array([BASES.find(c) for c in ref_seq.upper()])
+    hit = (depth >= MISMATCH_MIN_DEPTH) & (ref >= 0) & (maj != ref) & (n_maj >= MISMATCH_MIN_FRAC * np.maximum(depth, 1))
+    have = set(sites.pos) if not sites.empty else set()
+    rows = [dict(pos=i + 1, ref_assembly=ref_seq[i], major=BASES[maj[i]], minor="", depth=int(depth[i]),
+                 n_major=int(n_maj[i]), n_minor=int(depth[i] - n_maj[i]), maf=round(1 - n_maj[i] / depth[i], 4),
+                 consensus_mismatch=True, filters="", **{"class": "CONSENSUS_MISMATCH"})
+            for i in np.where(hit)[0] if i + 1 not in have]
+    if not rows:
+        return sites
+    return pd.concat([sites, pd.DataFrame(rows)], ignore_index=True).sort_values("pos").reset_index(drop=True)
+
+
 def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nuclear_blast: Optional[pd.DataFrame] = None,
             overrides: Optional[dict] = None) -> Result:
     prm = dict(PROFILES[rclass])
@@ -356,7 +380,7 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
         blocks = linkage_blocks(bam, ref_name, keep, L, pad, prm["span"]) if not keep.empty else {}
     groups = blocks.pop("_groups", []) if blocks else []
     res.depth = depth
-    res.sites = classify(sites, blocks)
+    res.sites = add_consensus_mismatches(classify(sites, blocks), counts, seq)
     res.windows = window_table(depth, reads, prm["win"], prm["div_thr"])
     res.numt = numt_regions(res.windows)
     res.breakpoints = clip_breakpoints(reads, depth, L)
@@ -382,6 +406,7 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
         "n_numt_sites": int(counts_cls.get("NUMT_SUSPECT", 0)),
         "n_linked_haplotype": int(counts_cls.get("LINKED_HAPLOTYPE", 0)),
         "n_artifact_sites": int(counts_cls.get("ARTIFACT", 0)),
+        "n_unsupported_bases": int(counts_cls.get("CONSENSUS_MISMATCH", 0)),
         "n_possible_mixture": int(counts_cls.get("POSSIBLE_MIXTURE", 0)),
         "mixture_maf_median": (round(float(res.sites.loc[res.sites["class"] == "POSSIBLE_MIXTURE", "maf"].median()), 3)
                                if counts_cls.get("POSSIBLE_MIXTURE") else None),

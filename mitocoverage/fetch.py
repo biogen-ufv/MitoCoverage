@@ -32,7 +32,7 @@ class FetchError(RuntimeError):
 @dataclass
 class Reads:
     accession: str
-    files: List[Path]         # 1 (single/long) ou 2 (R1,R2) arquivos
+    files: List[Path]         # 1 (single/long) or 2 (R1,R2) files
     platform: str             # ILLUMINA | PACBIO | ONT | UNKNOWN
     paired: bool
     n_spots: Optional[int] = None

@@ -1,7 +1,17 @@
 # MitoCoverage
 
-Coverage of assembled mitogenomes measured with the reads of the SRA library they came from, with detection of **NUMTs**
-and **heteroplasmy**. Python + pysam/minimap2/samtools; packaged as a Galaxy tool (`galaxy/mitocoverage.xml`).
+Coverage of assembled mitogenomes, measured with the reads of the SRA library they came from, with detection of
+**NUMTs** (nuclear copies of mitochondrial DNA) and **heteroplasmy**. Python with pysam, minimap2 and samtools,
+packaged as a Galaxy tool (`galaxy/mitocoverage.xml`).
+
+A published mitogenome usually comes with its raw reads in the SRA, but nobody looks at them again. MitoCoverage
+maps them back to tell:
+- whether the assembly is supported along its whole length (depth, gaps, the circular junction);
+- which bases the reads do not support, for example a base the assembler took from a NUMT;
+- whether a second allele is heteroplasmy, a mixed sample or a NUMT. Linked variants, divergent reads and clipping
+  are checked, and so is a BLAST against the species' nuclear genome.
+
+You give it a multi-FASTA of mitogenomes and a table of species and SRA runs, and it writes one HTML report for all of them.
 
 ## Authors
 
@@ -36,7 +46,8 @@ Minimal run (the table has the species name and the SRA run of each mitogenome i
     Danio_rerio,SRR7654321;SRR7654322
 
 The first run also downloads the nuclear genome of each species from NCBI into `~/.cache/mitocoverage/genomes`
-(`--genome-cache` or `MITOCOVERAGE_GENOME_CACHE` change it); use `--no-nuclear-search` to skip it.
+(`--genome-cache`, `MITOCOVERAGE_GENOME_CACHE` or NumtTrace's `NUMTTRACE_CACHE` change it); use `--no-nuclear-search`
+to skip it.
 
 Full form:
 
@@ -56,12 +67,24 @@ Full form:
 - `--prefetch N` (default 3): libraries downloaded in parallel, ahead of the analysis.
 - `--escalate-below X`: if mean depth falls below X and the library has more reads, download 4x more (up to
   `--escalate-max`) and redo that sample only.
+- `--mito-reads`: write the reads that aligned to each mitogenome, both mates of a pair when either aligned, to
+  `mito_reads/<sample>_1.fastq.gz`/`_2` (`<sample>.fastq.gz` for single reads): mtDNA and NUMT reads together, ready
+  for NumtTrace (`parse`, `screen --reads`) without downloading the library again.
 - Species check: the name registered in the SRA is compared with the sheet and the FASTA header (`OK`, `SAME_GENUS`,
   `MISMATCH`, `NO_INFO`); annotation only, nothing is dropped (`--no-species-check` turns it off).
 
-Outputs: `report.html`, `summary.tsv`, `coverage_stats.tsv`, `heteroplasmy_sites.tsv`, `numt_candidates.tsv`,
-`coverage_windows.tsv`, `per_sample/<sample>/{coverage.png,coverage_stats.png,heteroplasmy.png,depth.tsv}`
-(`details.zip` with `--zip`).
+Outputs:
+
+| file | content |
+|---|---|
+| `report.html` | everything below, with plots, one section per sample |
+| `summary.tsv` | one row per sample: status (OK / WARNING / FAIL and why), depth, breadth, heteroplasmy and NUMT counts, `n_unsupported_bases`, species check |
+| `coverage_stats.tsv` | full coverage statistics per sample |
+| `heteroplasmy_sites.tsv` | every site with a minor allele or a consensus mismatch, with its sample, genome, class and frequencies |
+| `numt_candidates.tsv` | NUMT evidence: linked blocks, divergent windows, clipping, nuclear BLAST hits |
+| `coverage_windows.tsv`, `depth_spikes.tsv` | depth in windows, and regions far above the median |
+| `mito_reads/` | with `--mito-reads`: the reads that aligned to each mitogenome |
+| `per_sample/<sample>/` | `coverage.png`, `coverage_stats.png`, `heteroplasmy.png`, `depth.tsv` (in `details.zip` with `--zip`) |
 
 ## Method
 
@@ -75,9 +98,9 @@ Outputs: `report.html`, `summary.tsv`, `coverage_stats.tsv`, `heteroplasmy_sites
 5. NUMTs: (i) blocks of >=3 linked low-frequency variants on the same reads, (ii) windows with an excess of divergent reads
    (NM/aligned length), (iii) recurrent clipping, (iv) BLAST against the species' nuclear genome. Unless `--nuclear` gives a FASTA or `--no-nuclear-search` is set, the
    assembly of the library's species is looked up at NCBI Datasets (reference/representative first, then the best
-   assembly level and N50, up to `--nuclear-max-gb`, default 6), downloaded once into `--genome-cache`
-   (`MITOCOVERAGE_GENOME_CACHE`, default `~/.cache/mitocoverage/genomes`), mitochondrial records are removed and a BLAST
-   database is built. Species without an assembly (or any failure) are skipped with a note (`nuclear_note` in the report).
+   assembly level and N50, up to `--nuclear-max-gb`, default 6; an assembly already in the cache comes first), downloaded
+   once into `--genome-cache` as `<accession>.fna.gz` (kept: the name and the lock NumtTrace uses, so one folder serves
+   both tools), mitochondrial records are removed and a BLAST database is built next to it. Species without an assembly (or any failure) are skipped with a note (`nuclear_note` in the report).
 
 Depth spikes (regions >20x the median depth: an adapter inside the assembly, high-copy repeats) are listed in
 `depth_spikes.tsv`, flagged in the status, and the mean depth is also reported without them (`mean_depth_no_spike`).
@@ -85,7 +108,23 @@ Eight or more sites at 10-50% minor-allele frequency are classed `POSSIBLE_MIXTU
 or contamination) instead of heteroplasmy.
 
 Site classes: `HETEROPLASMY`, `POSSIBLE_MIXTURE`, `NUMT_SUSPECT` (linked block, minor-allele frequency <= 20%), `LINKED_HAPLOTYPE` (linked
-block at higher frequency), `ARTIFACT` (not significant, strand bias, homopolymer).
+block at higher frequency), `ARTIFACT` (not significant, strand bias, homopolymer), `CONSENSUS_MISMATCH` (most reads,
+>= 70% at >= 10x, carry another base than the assembly and no second allele was called: a base the library does not
+support, e.g. one the assembler took from a NUMT; `n_unsupported_bases` in the summary).
+
+## With NumtTrace
+
+[NumtTrace](https://github.com/biogen-ufv/NumtTrace) (a separate tool) finds NUMT-derived bases inside mitogenomes by comparison (the
+NUMTs of the species' genome, the other mitogenomes of the species). The two tools meet in three places:
+
+- `heteroplasmy_sites.tsv` -> `numttrace screen --mitocoverage-sites`: each NUMT-derived base is looked up in the reads
+  of the mitogenome's own library; a mtDNA base there (majority or second allele) backs the call
+  (`reads_support` in `screen_sites.tsv`, `reads` in `corrections.tsv`).
+- `mito_reads/` (`--mito-reads`) -> `numttrace parse` / `screen --reads`.
+- the genome cache: `<accession>.fna.gz` in one folder, used by both (in Galaxy: `/export/genome_cache`).
+
+On the RefSeq jaguar mitogenome NC_022842.1 and 5 million read pairs of a jaguar WGS library, the reads carry the mtDNA
+base at 147 of the 151 NUMT-derived bases NumtTrace finds (OR863194.1: 138 of 161).
 
 ## Limitations
 
@@ -95,8 +134,19 @@ mitogenome (e.g. targeted capture), has low coverage whatever the download limit
 
 ## Tests and Galaxy installation
 
-    .venv/bin/python -m pytest tests          # simulates a genome, a heteroplasmy (12%) and a NUMT (5% divergent)
-    galaxy/deploy.sh                          # copies to galaxy_storage/local_tools/mitocoverage
+    pytest tests          # simulates a genome, a heteroplasmy (12%), a NUMT (5% divergent) and an unsupported base
+    galaxy/deploy.sh      # copies the tool to galaxy_storage/local_tools/mitocoverage
 
 Then add `<tool file="/export/local_tools/mitocoverage/mitocoverage.xml" />` to the *Mitochondria* section of
 `~/galaxy/local_tools/local_tool_conf.xml`. Dependencies live in the conda environment `__mitocoverage_deps@1.0`.
+In Galaxy the genome cache is `/export/genome_cache`, the same folder as NumtTrace's.
+
+## Related
+
+[MitoZilla](https://github.com/biogen-ufv/MitoZilla) assembles mitogenomes from long reads, short reads or RNA-seq, and
+its outputs go into NumtTrace.
+
+## Citation
+
+If you use MitoCoverage, cite this repository (`CITATION.cff`) and the programs it runs: minimap2, samtools/pysam and
+BLAST+.

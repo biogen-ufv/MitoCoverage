@@ -186,6 +186,9 @@ def test_choose_assembly_prefers_reference_and_skips_big_or_missing():
     reps = [rep("GCA_1.1", "na", "Chromosome", 1e9, 5e7), rep("GCF_2.1", "reference genome", "Scaffold", 1e9, 1e6),
             rep("GCA_3.1", "na", "Complete Genome", 9e9, 1e8), rep("GCA_4.1", "na", "Chromosome", 1e9, 1e7, status="suppressed")]
     assert nuclear.choose_assembly(reps, int(6e9))["accession"] == "GCF_2.1"
+    # a genome already in the (shared) cache wins, unless it is no longer current
+    assert nuclear.choose_assembly(reps, int(6e9), frozenset({"GCA_1.1"}))["accession"] == "GCA_1.1"
+    assert nuclear.choose_assembly(reps, int(6e9), frozenset({"GCA_4.1"}))["accession"] == "GCF_2.1"
     assert nuclear.choose_assembly([reps[2]], int(6e9)) is None
     assert nuclear.choose_assembly([], int(6e9)) is None
     assert nuclear.ftp_url(reps[1] | {"accession": "GCF_024217435.2", "assembly_info": {"assembly_name": "RoL Ssco 1.2"}}).endswith(
@@ -194,8 +197,50 @@ def test_choose_assembly_prefers_reference_and_skips_big_or_missing():
 
 def test_species_without_assembly_is_skipped(tmp_path, monkeypatch):
     from mitocoverage import nuclear
-    monkeypatch.setattr(nuclear, "find_assembly", lambda taxon, max_gb: None)
+    monkeypatch.setattr(nuclear, "find_assembly", lambda taxon, max_gb, cache=None: None)
     ng = nuclear.get_nuclear_genome("12345", tmp_path)
     assert ng.db is None and "no nuclear genome" in ng.reason
-    monkeypatch.setattr(nuclear, "find_assembly", lambda taxon, max_gb: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(nuclear, "find_assembly", lambda taxon, max_gb, cache=None: (_ for _ in ()).throw(RuntimeError("offline")))
     assert nuclear.get_nuclear_genome("12345", tmp_path).db is None
+
+
+def test_cached_genome_is_used_and_kept(tmp_path, monkeypatch):
+    """A <accession>.fna.gz already in the cache (as NumtTrace keeps it) is indexed without a download and kept."""
+    import gzip
+    import shutil as sh
+    from mitocoverage import nuclear
+    if not sh.which("makeblastdb"):
+        pytest.skip("no BLAST+")
+    with gzip.open(tmp_path / "GCA_9.1.fna.gz", "wt") as fh:
+        fh.write(">chr1\n" + "ACGTTGCAAC" * 50 + "\n>chrM mitochondrion\n" + "TTTT" * 50 + "\n")
+    monkeypatch.setattr(nuclear, "_download", lambda url, dest, tries=30: (_ for _ in ()).throw(AssertionError("downloaded")))
+    db = nuclear.build_db("https://example.invalid/x.fna.gz", tmp_path, "GCA_9.1")
+    from mitocoverage.analysis import _is_blast_db
+    assert (tmp_path / "GCA_9.1.fna.gz").exists() and _is_blast_db(db)
+
+
+def test_unsupported_base_and_mito_reads(tmp_path):
+    """An assembly base no read carries is a CONSENSUS_MISMATCH site (with its genome); --mito-reads writes the
+    mapped reads, both mates."""
+    import shutil as sh
+    if not (sh.which("minimap2") or sh.which("bwa")):
+        pytest.skip("no aligner")
+    simulate.simulate(tmp_path / "sim", depth=200)
+    fa = tmp_path / "sim/genomes.fasta"
+    lines = fa.read_text().splitlines()
+    seq = list("".join(lines[1:]))
+    pos = 5000
+    seq[pos - 1] = {"A": "C", "C": "G", "G": "T", "T": "A"}[seq[pos - 1]]
+    fa.write_text(lines[0] + "\n" + "".join(seq) + "\n")
+    out = tmp_path / "out"
+    rc = cli.main(["--fasta", str(fa), "--table", str(tmp_path / "sim/species.csv"), "--reads-dir", str(tmp_path / "sim"),
+                   "-o", str(out), "--no-nuclear-search", "--mito-reads"])
+    assert rc == 0
+    sites = pd.read_csv(out / "heteroplasmy_sites.tsv", sep="\t")
+    hit = sites[sites.pos == pos]
+    assert len(hit) == 1 and hit["class"].iloc[0] == "CONSENSUS_MISMATCH" and hit.genome.iloc[0] == lines[0][1:].split()[0]
+    fq = sorted((out / "mito_reads").iterdir())
+    assert [f.name.rsplit("_", 1)[1] for f in fq] == ["1.fastq.gz", "2.fastq.gz"]
+    import gzip
+    n1, n2 = (sum(1 for _ in gzip.open(f, "rt")) // 4 for f in fq)
+    assert n1 == n2 > 1000

@@ -4,6 +4,7 @@ Everything here is best effort: no assembly for the species, a genome that is to
 BLAST failure -> `NuclearGenome.db` is None with a reason, and the analysis goes on without BLAST."""
 from __future__ import annotations
 
+import fcntl
 import gzip
 import json
 import logging
@@ -50,8 +51,10 @@ def _get_json(url: str, tries: int = 4):
     raise RuntimeError(f"NCBI Datasets query failed: {err}")
 
 
-def choose_assembly(reports: list, max_bytes: int) -> Optional[dict]:
-    """Best assembly: reference/representative first, then assembly level, then contiguity (N50)."""
+def choose_assembly(reports: list, max_bytes: int, cached: frozenset = frozenset()) -> Optional[dict]:
+    """Best assembly: one already in the cache (a genome NumtTrace or an earlier run downloaded: any
+    current assembly of the species serves the NUMT BLAST), then reference/representative, then assembly
+    level, then contiguity (N50)."""
     good = []
     for r in reports:
         info, st = r.get("assembly_info", {}), r.get("assembly_stats", {})
@@ -62,16 +65,19 @@ def choose_assembly(reports: list, max_bytes: int) -> Optional[dict]:
         if "atypical" in json.dumps(info.get("atypical", {})).lower() and info.get("atypical", {}).get("is_atypical"):
             continue
         cat = info.get("refseq_category", "")
-        good.append(((0 if cat == "reference genome" else 1 if cat == "representative genome" else 2,
+        good.append(((0 if r["accession"] in cached else 1,
+                      0 if cat == "reference genome" else 1 if cat == "representative genome" else 2,
                       0 if r["accession"].startswith("GCF_") else 1,
                       LEVEL_RANK.get(info.get("assembly_level", ""), 4),
                       -int(st.get("contig_n50", 0) or 0)), r))
     return min(good, key=lambda x: x[0])[1] if good else None
 
 
-def find_assembly(taxon: str, max_gb: float) -> Optional[dict]:
+def find_assembly(taxon: str, max_gb: float, cache: Optional[Path] = None) -> Optional[dict]:
     data = _get_json(API.format(taxid=urllib.parse.quote(str(taxon), safe="")))
-    return choose_assembly(data.get("reports", []), int(max_gb * 1e9))
+    cached = frozenset(f.name[:-len(".fna.gz")] for f in cache.glob("GC[AF]_*.fna.gz")) if cache and cache.is_dir() \
+        else frozenset()
+    return choose_assembly(data.get("reports", []), int(max_gb * 1e9), cached)
 
 
 def ftp_url(report: dict) -> str:
@@ -117,22 +123,30 @@ def _is_mito_header(h: str) -> bool:
 
 
 def build_db(url: str, cache: Path, prefix: str) -> Path:
-    """Download the genome FASTA, drop mitochondrial records and build the BLAST database."""
+    """The genome FASTA <prefix>.fna.gz (downloaded unless already in the cache: NumtTrace keeps its genomes
+    under the same name, so one folder serves both tools), without mitochondrial records, as a BLAST database.
+    The .fna.gz is kept for the other tool; the download holds NumtTrace's lock (<prefix>.fna.gz.lock)."""
     cache.mkdir(parents=True, exist_ok=True)
     gz = cache / f"{prefix}.fna.gz"
     fa = cache / f"{prefix}.nuclear.fna"
     try:
-        return _build_db(url, cache, prefix, gz, fa)
+        with open(str(gz) + ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not gz.exists():
+                part = cache / f"{prefix}.fna.gz.part"
+                _download(url, part)
+                os.replace(part, gz)
+        return _build_db(cache, prefix, gz, fa)
     except BaseException:        # no half-built files (a database that is not there is simply skipped later)
-        for f in (gz, fa):
-            f.unlink(missing_ok=True)
+        fa.unlink(missing_ok=True)
+        (cache / f"{prefix}.fna.gz.part").unlink(missing_ok=True)
         for f in cache.glob(f"{prefix}.n*"):
-            f.unlink(missing_ok=True)
+            if not f.name.endswith(".fna.gz"):
+                f.unlink(missing_ok=True)
         raise
 
 
-def _build_db(url: str, cache: Path, prefix: str, gz: Path, fa: Path) -> Path:
-    _download(url, gz)
+def _build_db(cache: Path, prefix: str, gz: Path, fa: Path) -> Path:
     kept = 0
     with gzip.open(gz, "rt") as src, open(fa, "w") as dst:
         keep = True
@@ -142,7 +156,6 @@ def _build_db(url: str, cache: Path, prefix: str, gz: Path, fa: Path) -> Path:
                 kept += keep
             if keep:
                 dst.write(line)
-    gz.unlink(missing_ok=True)
     if not kept:
         raise RuntimeError("no nuclear sequences in the assembly")
     db = cache / prefix
@@ -164,7 +177,7 @@ def get_nuclear_genome(taxon: Optional[str], cache: Path, max_gb: float = 6.0) -
         return NuclearGenome(reason="BLAST+ not installed")
     try:
         with _lock:
-            rep = find_assembly(taxon, max_gb)
+            rep = find_assembly(taxon, max_gb, cache)
             if rep is None:
                 return NuclearGenome(reason=f"no nuclear genome assembly (<= {max_gb:g} GB) for '{taxon}'")
             acc = rep["accession"]

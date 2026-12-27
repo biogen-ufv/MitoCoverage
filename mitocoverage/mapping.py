@@ -88,3 +88,30 @@ def map_reads(ref: Path, files: List[Path], rclass: str, out_bam: Path, threads:
         raise MapError(f"mapping failed: {err1} {p3.stderr.decode()[-200:]}")
     subprocess.run(["samtools", "index", str(out_bam)], check=True)
     return aligner
+
+
+def _read_key(name: str) -> str:
+    """A read's name as aligners write it: first word, without a trailing /1 or /2."""
+    n = name.split()[0]
+    return n[:-2] if n.endswith(("/1", "/2")) else n
+
+
+def write_mapped_reads(bam: Path, files: List[Path], prefix: Path) -> List[Path]:
+    """FASTQ of the reads that aligned to the mitogenome, both mates of a pair when either aligned
+    (a NUMT read pair often has one mate in the mtDNA and one in the nuclear flank): <prefix>_1/_2.fastq.gz
+    for pairs, <prefix>.fastq.gz otherwise. They are mtDNA and NUMT reads together, for numttrace parse."""
+    import pysam
+    with pysam.AlignmentFile(str(bam), "rb") as b:
+        names = {_read_key(r.query_name) for r in b.fetch(until_eof=True) if not r.is_unmapped}
+    outs = [Path(f"{prefix}_{i}.fastq.gz") for i in (1, 2)] if len(files) == 2 else [Path(f"{prefix}.fastq.gz")]
+    for src, dst in zip(files, outs):
+        opener = gzip.open if str(src).endswith(".gz") else open
+        with opener(src, "rt") as fi, gzip.open(dst, "wt", compresslevel=4) as fo:
+            while True:
+                rec = [fi.readline() for _ in range(4)]
+                if not rec[0]:
+                    break
+                if _read_key(rec[0][1:]) in names:
+                    fo.write("".join(rec))
+    log.info("%d mapped reads (or pairs) written to %s", len(names), outs[0].parent)
+    return outs

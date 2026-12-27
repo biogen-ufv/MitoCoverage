@@ -19,7 +19,7 @@ authors:
     given-names: Karine
     affiliation: Universidade Federal de Viçosa
     orcid: "https://orcid.org/0000-0002-4955-2792"
-version: 0.7.0
+version: 0.8.0
 repository-code: "https://github.com/biogen-ufv/MitoCoverage"
 abstract: >-
   Coverage of assembled mitogenomes measured with the reads of the SRA library they came from, with detection of NUMTs and heteroplasmy.

@@ -28,8 +28,10 @@ def parse_args(argv=None):
     p.add_argument("--nuclear", help="nuclear genome FASTA to BLAST the mitogenome against, instead of fetching the species' genome")
     p.add_argument("--no-nuclear-search", action="store_true",
                    help="do not look for the species' nuclear genome assembly at NCBI (BLAST of NUMTs is skipped)")
-    p.add_argument("--genome-cache", default=os.environ.get("MITOCOVERAGE_GENOME_CACHE", "~/.cache/mitocoverage/genomes"),
-                   help="where nuclear genomes (BLAST databases) are kept between runs")
+    p.add_argument("--genome-cache", default=os.environ.get("MITOCOVERAGE_GENOME_CACHE")
+                   or os.environ.get("NUMTTRACE_CACHE") or "~/.cache/mitocoverage/genomes",
+                   help="where nuclear genomes are kept between runs: <accession>.fna.gz, as NumtTrace keeps them "
+                        "(the same folder can serve both tools), and the BLAST database built from it")
     p.add_argument("--nuclear-max-gb", type=float, default=6.0, help="skip genome assemblies larger than this (Gb)")
     p.add_argument("--reads-dir", help="(optional) folder with <SRA>_1.fastq.gz/_2.fastq.gz or <SRA>.fastq.gz; skips the download")
     p.add_argument("--max-reads", type=int, default=5_000_000, help="max reads (spots) downloaded per SRA; 0 = all")
@@ -45,6 +47,9 @@ def parse_args(argv=None):
     p.add_argument("--min-maf", type=float, help="minimum minor-allele frequency (0-1)")
     p.add_argument("--error-rate", type=float, help="sequencing error rate for the binomial test")
     p.add_argument("--no-species-check", action="store_true", help="do not check the species registered in the SRA")
+    p.add_argument("--mito-reads", action="store_true",
+                   help="write the reads that aligned to each mitogenome (both mates) to <out>/mito_reads/<label>[_1|_2].fastq.gz, "
+                        "mtDNA and NUMT reads together (input of numttrace parse / screen --reads)")
     p.add_argument("--keep-work", action="store_true", help="keep FASTQ/BAM in <out>/work")
     p.add_argument("--zip", action="store_true", help="zip per_sample/ into details.zip")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -87,6 +92,10 @@ def run_job(job, a, work: Path, out: Path, nuclear: Path | None, reads_future):
             reads = fetch.get_reads(job.sra, wd, cap, None, a.source)
             continue
         break
+    if a.mito_reads:
+        rd = out / "mito_reads"
+        rd.mkdir(parents=True, exist_ok=True)
+        mapping.write_mapped_reads(bam, reads.files, rd / job.label)
     nuc_acc, nuc_note = "", ""
     if not nuclear and not a.no_nuclear_search:   # the species' own nuclear genome, if NCBI has an assembly
         ng = nuclear_mod.get_nuclear_genome(lib_taxid or lib_name or job.species, Path(a.genome_cache).expanduser(), a.nuclear_max_gb)
@@ -179,7 +188,7 @@ def main(argv=None) -> int:
     cols = ["label", "species", "sra", "genome", "library_species", "species_check", "status", "status_reason", "platform", "aligner", "length", "mean_depth", "median_depth",
             "sd_depth", "min_depth", "max_depth", "cv", "pct_ge1", "pct_ge10", "pct_ge30", "pct_ge100", "uniformity_0.2x",
             "junction_reads", "circular_support", "n_gaps", "gap_bp", "n_alignments", "median_divergence",
-            "n_heteroplasmy", "n_numt_sites", "n_linked_haplotype", "n_artifact_sites", "n_consensus_mismatch", "n_numt_regions_reads",
+            "n_heteroplasmy", "n_numt_sites", "n_linked_haplotype", "n_artifact_sites", "n_unsupported_bases", "n_consensus_mismatch", "n_numt_regions_reads",
             "n_breakpoints", "n_numt_blast", "nuclear_genome", "numt_blocks", "n_possible_mixture", "mixture_maf_median", "n_spikes",
             "spike_bp", "spike_max_fold", "spike_adapter", "mean_depth_no_spike"] + EXTRA_STATS
     summ = pd.DataFrame([s["summary"] for s in samples]).reindex(columns=cols)
@@ -188,7 +197,7 @@ def main(argv=None) -> int:
         {"sample": s["summary"]["label"], "contig": s["genome"], **s["cst"]} for s in samples])
     pd.concat([s["res"].spikes.assign(sample=s["summary"]["label"]) for s in samples] or [pd.DataFrame()],
               ignore_index=True).to_csv(out / "depth_spikes.tsv", sep="\t", index=False)
-    sites = pd.concat([s["res"].sites.assign(sample=s["summary"]["label"]) for s in samples if len(s["res"].sites)] or
+    sites = pd.concat([s["res"].sites.assign(sample=s["summary"]["label"], genome=s["genome"]) for s in samples if len(s["res"].sites)] or
                       [pd.DataFrame()], ignore_index=True)
     sites.to_csv(out / "heteroplasmy_sites.tsv", sep="\t", index=False)
     numt_table(samples).to_csv(out / "numt_candidates.tsv", sep="\t", index=False)
