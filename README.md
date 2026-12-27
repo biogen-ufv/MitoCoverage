@@ -150,3 +150,7 @@ its outputs go into NumtTrace.
 
 If you use MitoCoverage, cite this repository (`CITATION.cff`) and the programs it runs: minimap2, samtools/pysam and
 BLAST+.
+
+## License
+
+MIT (`LICENSE`).

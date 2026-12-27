@@ -19,6 +19,7 @@ authors:
     given-names: Karine
     affiliation: Universidade Federal de Viçosa
     orcid: "https://orcid.org/0000-0002-4955-2792"
+license: MIT
 version: 0.8.0
 repository-code: "https://github.com/biogen-ufv/MitoCoverage"
 abstract: >-
