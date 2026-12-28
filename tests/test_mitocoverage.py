@@ -244,3 +244,18 @@ def test_unsupported_base_and_mito_reads(tmp_path):
     import gzip
     n1, n2 = (sum(1 for _ in gzip.open(f, "rt")) // 4 for f in fq)
     assert n1 == n2 > 1000
+
+
+def test_shared_library_downloaded_once(tmp_path, monkeypatch):
+    """Several genomes from one SRA run (one mitogenome assembled several ways): one download, used by all."""
+    from mitocoverage import fetch
+    (tmp_path / "g.fa").write_text(">A1 Panthera onca\n" + "ACGT" * 50 + "\n>A2 Panthera onca\n" + "ACGT" * 50 + "\n"
+                                   ">B1 Panthera leo\n" + "ACGT" * 50 + "\n")
+    (tmp_path / "t.tsv").write_text("id\tsra\nA1\tSRR0000001\nA2\tSRR0000001\nB1\tSRR0000002\n")
+    calls, used = [], []
+    monkeypatch.setattr(fetch, "get_reads", lambda acc, dest, *a, **k: calls.append(acc) or (acc, dest))
+    monkeypatch.setattr(cli, "run_job", lambda job, a, work, out, nuc, fut: used.append(fut.result()) or 1 / 0)
+    cli.main(["--fasta", str(tmp_path / "g.fa"), "--table", str(tmp_path / "t.tsv"), "-o", str(tmp_path / "out"),
+              "--no-nuclear-search", "--prefetch", "3"])
+    assert sorted(calls) == ["SRR0000001", "SRR0000002"]
+    assert [u[0] for u in used] == ["SRR0000001", "SRR0000001", "SRR0000002"] and used[0] == used[1]

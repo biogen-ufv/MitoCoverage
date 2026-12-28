@@ -1,4 +1,4 @@
-<tool id="mitocoverage" name="MitoCoverage" version="0.8.0" profile="22.05">
+<tool id="mitocoverage" name="MitoCoverage" version="0.8.1" profile="22.05">
     <description>Coverage of assembled mitogenomes by their SRA reads, NUMTs and heteroplasmy</description>
     <requirements>
         <!-- single pre-built environment: /tool_deps/_conda/envs/__mitocoverage_deps@1.0

@@ -5,6 +5,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -88,7 +89,8 @@ def run_job(job, a, work: Path, out: Path, nuclear: Path | None, reads_future):
             log.info("%s: mean depth %.1fx < %.0fx; downloading up to %d reads", job.sra, res.summary["mean_depth"],
                      a.escalate_below, cap)
             for f in reads.files:
-                f.unlink(missing_ok=True)
+                if wd in f.parents:      # an earlier escalation's reads; the first download may serve other genomes
+                    f.unlink(missing_ok=True)
             reads = fetch.get_reads(job.sra, wd, cap, None, a.source)
             continue
         break
@@ -162,13 +164,18 @@ def main(argv=None) -> int:
     samples, errors = [], []
     reads_dir = Path(a.reads_dir) if a.reads_dir else None
     # downloads (the bottleneck: network) run in parallel, ahead of the analysis, which proceeds in order
+    # a library shared by several genomes (e.g. one mitogenome assembled several ways) is downloaded once,
+    # and deleted after the last genome that uses it
     pool = ThreadPoolExecutor(max(1, a.prefetch))
-    futures = {}
+    downloads = {}
+
+    def lib_dir(sra):
+        return work / "_reads" / re.sub(r"[^\w.-]", "_", sra)
 
     def prefetch(k):
-        if k < len(jobs) and k not in futures:
-            j = jobs[k]
-            futures[k] = pool.submit(fetch.get_reads, j.sra, work / j.label, a.max_reads or None, reads_dir, a.source)
+        if k < len(jobs) and jobs[k].sra not in downloads:
+            sra = jobs[k].sra
+            downloads[sra] = pool.submit(fetch.get_reads, sra, lib_dir(sra), a.max_reads or None, reads_dir, a.source)
 
     for k in range(max(1, a.prefetch)):
         prefetch(k)
@@ -176,12 +183,16 @@ def main(argv=None) -> int:
         prefetch(i - 1 + max(1, a.prefetch))
         log.info("[%d/%d] %s (%s)", i, len(jobs), job.species, job.sra)
         try:
-            samples.append(run_job(job, a, work, out, nuclear, futures.pop(i - 1)))
+            samples.append(run_job(job, a, work, out, nuclear, downloads[job.sra]))
         except Exception as exc:     # one failing library does not bring down the others
             log.exception("failure in %s", job.label)
             errors.append(f"{job.species} ({job.sra}): {exc}")
         if not a.keep_work:
             shutil.rmtree(work / job.label, ignore_errors=True)
+        if all(j.sra != job.sra for j in jobs[i:]):
+            downloads.pop(job.sra, None)
+            if not a.keep_work:
+                shutil.rmtree(lib_dir(job.sra), ignore_errors=True)
     pool.shutdown(wait=False)
     if not a.keep_work:
         shutil.rmtree(work, ignore_errors=True)
