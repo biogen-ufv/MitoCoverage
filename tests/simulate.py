@@ -19,7 +19,7 @@ def mutate(seq, rate, rng):
     return "".join(s)
 
 
-def simulate(out: Path, L=16500, depth=300, rl=150, seed=1):
+def simulate(out: Path, L=16500, depth=300, rl=150, seed=1, numt_share=0.05):
     rng = np.random.default_rng(seed)
     genome = "".join(rng.choice(list("ACGT"), L))
     het_pos = 8000
@@ -30,7 +30,8 @@ def simulate(out: Path, L=16500, depth=300, rl=150, seed=1):
     n_pairs = int(L * depth / (2 * rl))
     flank = lambda n: "".join(rng.choice(list("ACGT"), n))   # nuclear flanks (do not map)
     numt = flank(300) + numt + flank(300)
-    nm = int(n_pairs * len(numt) / L * 0.05)                # ~5% of local coverage
+    truth["numt_seq"] = numt
+    nm = int(n_pairs * len(numt) / L * numt_share)          # ~5% of local coverage by default
     out.mkdir(parents=True, exist_ok=True)
     f1, f2 = (gzip.open(out / f"SRR9000001_{i}.fastq.gz", "wt") for i in (1, 2))
     circ = genome + genome[:1000]

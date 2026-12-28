@@ -40,6 +40,7 @@ class Result:
     blast: Optional[pd.DataFrame] = None
     gaps: pd.DataFrame = None
     spikes: pd.DataFrame = None       # regions with depth >> median (repeats, adapters, contamination)
+    haplotypes: list = field(default_factory=list)   # the two sequences of each linked block, from the reads
 
 
 def fold(a: np.ndarray, L: int) -> np.ndarray:
@@ -325,7 +326,7 @@ def _is_blast_db(p: Path) -> bool:
 
 def blast_numts(mito_fa: Path, nuclear: Path, min_len=100, min_id=80.0, threads: int = 1) -> pd.DataFrame:
     """BLAST of the mitogenome against a nuclear genome (a FASTA, or a BLAST database prefix)."""
-    cols = "qstart qend sstart send length pident evalue bitscore sseqid"
+    cols = "qstart qend sstart send length pident evalue bitscore sseqid slen"
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "b.tsv"
         target = ["-db", str(nuclear), "-num_threads", str(threads), "-max_target_seqs", "2000"] if _is_blast_db(nuclear) \
@@ -338,7 +339,82 @@ def blast_numts(mito_fa: Path, nuclear: Path, min_len=100, min_id=80.0, threads:
         df = pd.read_csv(out, sep="\t", names=cols.split()) if out.stat().st_size else pd.DataFrame(columns=cols.split())
     df = df[(df.length >= min_len) & (df.pident >= min_id)]
     df = df.rename(columns={"sseqid": "nuclear_contig", "qstart": "mito_start", "qend": "mito_end"})
+    # the organelle left in the assembly (a short scaffold, mostly mitogenome: e.g. a mitogenome dimer from a
+    # long-read assembly) is not a NUMT
+    L = sum(len(line.strip()) for line in open(mito_fa) if not line.startswith(">"))
+    organelle = organelle_contigs(df, L)
+    df = df[~df.nuclear_contig.isin(organelle)]
+    df.attrs["organelle_contigs"] = sorted(organelle)
     return df.sort_values("mito_start").reset_index(drop=True)
+
+
+def organelle_contigs(df: pd.DataFrame, L: int) -> set:
+    """Contigs shorter than 4 mitogenomes whose hits cover >= 70% of their length."""
+    out = set()
+    for c, g in df.groupby("nuclear_contig"):
+        slen = int(g.slen.iloc[0])
+        iv = sorted((min(a, b), max(a, b)) for a, b in zip(g.sstart, g.send))
+        cov, end = 0, 0
+        for a, b in iv:
+            if b > end:
+                cov += b - max(a - 1, end)
+                end = b
+        if slen <= 4 * L and cov >= 0.7 * slen:
+            out.add(c)
+    return out
+
+
+def call_numt_haplotypes(haps, nuclear: Optional[Path], organelle=(), threads: int = 1):
+    """For each block, which of its two haplotypes is the NUMT. Per haplotype: its best nuclear identity
+    (over >= 50% of it, organelle contigs left out) and its identity to the mitochondrion (the organelle contigs
+    of the assembly, else the mitogenome analysed). The NUMT is closer to the nucleus than to the mitochondrion
+    by >= 0.5 points (and >= 95% to the nucleus) while the other haplotype is not: a recent NUMT identical to
+    the mtDNA over the block is in the nucleus too, so nuclear identity alone cannot tell them apart. Without
+    a nuclear genome, or when both or neither qualify, the call is 'undetermined'. Adds 'nuclear_identity',
+    'mito_identity' and 'call'."""
+    for h in haps:
+        for x in (h["minor"], h["major"]):
+            if x:
+                x["nuclear_identity"], x["mito_identity"], x["call"] = None, x.get("identity_to_assembly"), "undetermined"
+    if not nuclear or not haps:
+        return haps
+    with tempfile.TemporaryDirectory() as td:
+        q = Path(td) / "h.fa"
+        with open(q, "w") as fh:
+            for i, h in enumerate(haps):
+                for side in ("minor", "major"):
+                    if h[side] and h[side]["seq"].count("N") < len(h[side]["seq"]):
+                        fh.write(f">{i}_{side}\n{h[side]['seq']}\n")
+        out = Path(td) / "b.tsv"
+        target = ["-db", str(nuclear), "-num_threads", str(threads), "-max_target_seqs", "500"] if _is_blast_db(nuclear) \
+            else ["-subject", str(nuclear)]
+        p = subprocess.run(["blastn", "-query", str(q), *target, "-evalue", "1e-20", "-dust", "no",
+                            "-outfmt", "6 qseqid sseqid pident length qlen", "-out", str(out)],
+                           capture_output=True, text=True)
+        if p.returncode:
+            raise RuntimeError(f"blastn failed: {p.stderr[-200:]}")
+        nuc, org = {}, {}
+        for line in open(out):
+            qid, sid, pid, ln, ql = line.rstrip("\n").split("\t")
+            if int(ln) < 0.5 * int(ql):
+                continue
+            d = org if sid in organelle else nuc
+            d[qid] = max(d.get(qid, 0.0), float(pid))
+    for i, h in enumerate(haps):
+        ok = {}
+        for side in ("minor", "major"):
+            x = h[side]
+            if not x:
+                continue
+            x["nuclear_identity"] = nuc.get(f"{i}_{side}")
+            if f"{i}_{side}" in org:
+                x["mito_identity"] = org[f"{i}_{side}"]
+            n, m = x["nuclear_identity"], x["mito_identity"]
+            ok[side] = n is not None and n >= 95 and (m is None or n >= m + 0.5)
+        if sum(ok.values()) == 1:
+            for side in ok:
+                h[side]["call"] = "NUMT" if ok[side] else "mtDNA"
+    return haps
 
 
 MISMATCH_MIN_DEPTH = 10      # reads at a position where their majority base is not the assembly's
@@ -365,6 +441,73 @@ def add_consensus_mismatches(sites: pd.DataFrame, counts: np.ndarray, ref_seq: s
     return pd.concat([sites, pd.DataFrame(rows)], ignore_index=True).sort_values("pos").reset_index(drop=True)
 
 
+HAP_MIN_READS = 5        # reads carrying the block's minor alleles needed to write its sequence
+HAP_MIN_SHARE = 0.6      # a read is of the NUMT when >= 60% of the block sites it covers carry the minor allele
+HAP_CONSENSUS = 0.6      # consensus base: >= 60% of those reads, else N
+HAP_MIN_DEPTH = 3
+
+
+def numt_haplotypes(bam, ref: str, seq: str, groups, sites: pd.DataFrame, L: int, pad: int):
+    """The two sequences behind each linked block, from the reads: the reads that carry the block's minor
+    alleles (>= 2, and >= HAP_MIN_SHARE of the block sites they cover) and those that carry its major alleles
+    each give a consensus over the block's span; positions with too few reads, or no clear base, are N.
+    Substitutions only (indels left out). Which one is the NUMT is decided by call_numt_haplotypes: in a
+    library where NUMT reads outnumber the mtDNA ones, the minor allele is the mtDNA's."""
+    info = sites.set_index("pos")
+    out = []
+    for g in groups:
+        a, b = g[0], g[-1]
+        want = {p - 1: (info.at[p, "major"], info.at[p, "minor"]) for p in g if p in info.index}
+        counts = {"minor": np.zeros((b - a + 1, 4), dtype=np.int32), "major": np.zeros((b - a + 1, 4), dtype=np.int32)}
+        n_reads = {"minor": 0, "major": 0}
+        for off in (0, L):
+            if off and b > pad:
+                continue
+            for r in bam.fetch(ref, a - 1 + off, b + off):
+                if r.is_unmapped or r.is_secondary or r.is_supplementary:
+                    continue
+                q = r.query_sequence
+                if not q:
+                    continue
+                pairs = [(qi, rp % L) for qi, rp in r.get_aligned_pairs(matches_only=True) if 0 <= qi < len(q)]
+                minor = major = 0
+                for qi, p0 in pairs:
+                    if p0 in want:
+                        mj, mn = want[p0]
+                        minor += q[qi] == mn
+                        major += q[qi] == mj
+                if minor >= 2 and minor >= HAP_MIN_SHARE * (minor + major):
+                    side = "minor"
+                elif major >= 2 and major >= HAP_MIN_SHARE * (minor + major):
+                    side = "major"
+                else:
+                    continue
+                n_reads[side] += 1
+                c = counts[side]
+                for qi, p0 in pairs:
+                    k = p0 - (a - 1)
+                    if 0 <= k < len(c):
+                        bi = "ACGT".find(q[qi])
+                        if bi >= 0:
+                            c[k, bi] += 1
+        hap = {"start": a, "end": b, "block_sites": len(g)}
+        for side in ("minor", "major"):
+            c = counts[side]
+            if n_reads[side] < HAP_MIN_READS:
+                hap[side] = None
+                continue
+            tot, best = c.sum(1), c.argmax(1)
+            cons = "".join("ACGT"[best[i]] if tot[i] >= HAP_MIN_DEPTH and c[i, best[i]] >= HAP_CONSENSUS * tot[i]
+                           else "N" for i in range(len(c)))
+            diff = sum(1 for i, x in enumerate(cons) if x != "N" and x != seq[a - 1 + i].upper())
+            called = sum(1 for x in cons if x != "N")
+            hap[side] = {"seq": cons, "reads": n_reads[side], "differences": diff, "called_bp": called,
+                         "identity_to_assembly": round(100 * (1 - diff / called), 2) if called else None}
+        if hap["minor"] or hap["major"]:
+            out.append(hap)
+    return out
+
+
 def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nuclear_blast: Optional[pd.DataFrame] = None,
             overrides: Optional[dict] = None) -> Result:
     prm = dict(PROFILES[rclass])
@@ -378,7 +521,8 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
         sites = call_sites(counts, seq, prm)
         keep = sites[~sites["filters"].str.contains("not_significant|strand_bias")] if not sites.empty else sites
         blocks = linkage_blocks(bam, ref_name, keep, L, pad, prm["span"]) if not keep.empty else {}
-    groups = blocks.pop("_groups", []) if blocks else []
+        groups = blocks.pop("_groups", []) if blocks else []
+        haps = numt_haplotypes(bam, ref_name, seq, [g for g in groups if len(g) >= 3], keep, L, pad) if groups else []
     res.depth = depth
     res.sites = add_consensus_mismatches(classify(sites, blocks), counts, seq)
     res.windows = window_table(depth, reads, prm["win"], prm["div_thr"])
@@ -393,6 +537,9 @@ def analyze(bam_path: Path, ref_name: str, seq: str, pad: int, rclass: str, nucl
     junction = int(reads.spans_junction.sum()) if n_reads else 0
     counts_cls = res.sites["class"].value_counts().to_dict() if not res.sites.empty else {}
     mixture = set(res.sites.loc[res.sites["class"] == "POSSIBLE_MIXTURE", "pos"]) if not res.sites.empty else set()
+    # every linked block, mixture-like ones too: when the NUMT reads outnumber the mtDNA ones its sites look like
+    # a mixture; the nuclear genome tells a NUMT from a second mtDNA (call_numt_haplotypes)
+    res.haplotypes = haps
     if len(res.spikes):
         idx = np.concatenate([np.arange(a - 1, b) for a, b in zip(res.spikes.start, res.spikes.end)])
         mean_no_spike = round(float(np.delete(depth, idx).mean()), 2)

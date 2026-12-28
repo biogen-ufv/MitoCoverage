@@ -259,3 +259,29 @@ def test_shared_library_downloaded_once(tmp_path, monkeypatch):
               "--no-nuclear-search", "--prefetch", "3"])
     assert sorted(calls) == ["SRR0000001", "SRR0000002"]
     assert [u[0] for u in used] == ["SRR0000001", "SRR0000001", "SRR0000002"] and used[0] == used[1]
+
+
+def test_numt_haplotype_from_reads_called_by_the_nuclear_genome(tmp_path):
+    """Each linked block gives two sequences from the reads; the nuclear genome tells which is the NUMT, whether
+    the NUMT reads are the minority (5% of the local coverage) or the majority (3x the mtDNA), and a contig that
+    is the mitogenome itself (organelle left in the assembly) is not taken for a NUMT."""
+    import shutil as sh
+    if not (sh.which("minimap2") or sh.which("bwa")) or not sh.which("blastn"):
+        pytest.skip("no aligner or blast")
+    for share, numt_side in ((0.05, "minor"), (3.0, "major")):
+        d = tmp_path / f"s{share}"
+        truth = simulate.simulate(d / "sim", depth=150, numt_share=share)
+        mito = "".join((d / "sim/genomes.fasta").read_text().split("\n")[1:2])
+        rng = __import__("random").Random(5)
+        rnd = lambda n: "".join(rng.choice("ACGT") for _ in range(n))
+        (d / "nuclear.fa").write_text(f">chr1\n{rnd(20000)}{truth['numt_seq']}{rnd(20000)}\n>scaffold_mt\n{mito}{mito[:3000]}\n")
+        out = d / "out"
+        rc = cli.main(["--fasta", str(d / "sim/genomes.fasta"), "--table", str(d / "sim/species.csv"),
+                       "--reads-dir", str(d / "sim"), "-o", str(out), "--nuclear", str(d / "nuclear.fa")])
+        assert rc == 0
+        heads = [l for l in (out / "numt_haplotypes.fasta").read_text().splitlines() if l.startswith(">")]
+        assert heads and all(f"[allele={numt_side}]" in h and "[call=NUMT]" in h for h in heads), heads
+        both = (out / "block_haplotypes.fasta").read_text()
+        assert "[call=mtDNA]" in both
+        hits = pd.read_csv(out / "numt_candidates.tsv", sep="\t")
+        assert not hits.detail.str.contains("scaffold_mt").any()

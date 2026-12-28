@@ -83,6 +83,8 @@ Outputs:
 | `heteroplasmy_sites.tsv` | every site with a minor allele or a consensus mismatch, with its sample, genome, class and frequencies |
 | `numt_candidates.tsv` | NUMT evidence: linked blocks, divergent windows, clipping, nuclear BLAST hits |
 | `coverage_windows.tsv`, `depth_spikes.tsv` | depth in windows, and regions far above the median |
+| `numt_haplotypes.fasta` | the NUMTs seen in the reads: per linked block, the haplotype the nuclear genome calls NUMT (header: species, place on the mitogenome, reads, identities) |
+| `block_haplotypes.fasta` | both haplotypes of every linked block, with the call (NUMT, mtDNA, undetermined) |
 | `mito_reads/` | with `--mito-reads`: the reads that aligned to each mitogenome |
 | `per_sample/<sample>/` | `coverage.png`, `coverage_stats.png`, `heteroplasmy.png`, `depth.tsv` (in `details.zip` with `--zip`) |
 
@@ -121,6 +123,13 @@ NUMTs of the species' genome, the other mitogenomes of the species). The two too
   of the mitogenome's own library; a mtDNA base there (majority or second allele) backs the call
   (`reads_support` in `screen_sites.tsv`, `reads` in `corrections.tsv`).
 - `mito_reads/` (`--mito-reads`) -> `numttrace parse` / `screen --reads`.
+- `numt_haplotypes.fasta` -> `numttrace search --numt` (is this NUMT in related species?), `screen --numt`,
+  `pannumt --numt FASTA` (species from each header) and `parse --numt`. Each linked block gives two consensus
+  sequences, from the reads with its minor alleles and from those with its major alleles; the NUMT is the one closer
+  to a nuclear copy than to the mitochondrion (the mitogenome, or contigs of the assembly that are the mitogenome
+  itself), while the other is not. In a library where NUMT reads outnumber the mtDNA ones it is the major allele. On
+  the jaguar library SRR31835009 every block's NUMT is the major allele (99.6-100% to the nuclear genome, 91-97% to
+  the mtDNA): the high-copy array of chromosome F2.
 - the genome cache: `<accession>.fna.gz` in one folder, used by both (in Galaxy: `/export/genome_cache`).
 
 On the RefSeq jaguar mitogenome NC_022842.1 and 5 million read pairs of a jaguar WGS library, the reads carry the mtDNA

@@ -112,9 +112,17 @@ def run_job(job, a, work: Path, out: Path, nuclear: Path | None, reads_future):
         try:
             res.blast = analysis.blast_numts(single, nuclear, threads=a.threads)
             res.summary["n_numt_blast"] = len(res.blast)
+            org = res.blast.attrs.get("organelle_contigs", [])
+            if org:
+                nuc_note = (nuc_note + "; " if nuc_note else "") + (
+                    f"{len(org)} contig(s) of the assembly are the mitogenome itself (left out of the NUMT hits): "
+                    + ", ".join(org[:5]) + ("..." if len(org) > 5 else ""))
+            analysis.call_numt_haplotypes(res.haplotypes, nuclear, set(org), threads=a.threads)
         except Exception as exc:  # noqa: BLE001 - BLAST problems never fail the sample
             nuc_note = f"BLAST failed ({exc})"
             log.warning("%s: %s", job.sra, nuc_note)
+    res.summary["n_numt_haplotypes"] = sum(1 for h in res.haplotypes for side in ("minor", "major")
+                                           if h[side] and h[side].get("call") == "NUMT")
     sd = out / "per_sample" / job.label
     sd.mkdir(parents=True, exist_ok=True)
     plots.coverage_fig(res, f"{job.species} ({job.sra})", sd / "coverage.png")
@@ -133,6 +141,31 @@ def run_job(job, a, work: Path, out: Path, nuclear: Path | None, reads_future):
                 cst=cst)
 
 
+def write_numt_fasta(samples, path: Path, all_path: Path):
+    """The NUMTs seen in each library's reads, for NumtTrace (search, screen, pannumt, parse): per linked block,
+    the haplotype the nuclear genome calls NUMT (path); both haplotypes of every block, with the call, go to
+    all_path (without a nuclear genome every call is 'undetermined')."""
+    with open(path, "w") as numt, open(all_path, "w") as both:
+        for s in samples:
+            lab = re.sub(r"[^A-Za-z0-9_.-]", "_", s["summary"]["label"])
+            sp = s["summary"].get("library_species") or s["species"]
+            for k, h in enumerate(s["res"].haplotypes, 1):
+                for side in ("minor", "major"):
+                    x = h[side]
+                    if not x:
+                        continue
+                    nid = x.get("nuclear_identity")
+                    head = (f"{sp} [mito={s['genome']}:{h['start']}-{h['end']}] [allele={side}] [reads={x['reads']}] "
+                            f"[identity_to_assembly={x['identity_to_assembly']}%] "
+                            f"[nuclear_identity={'%.2f%%' % nid if nid is not None else 'NA'}] "
+                            f"[mito_identity={'%.2f%%' % x['mito_identity'] if x.get('mito_identity') is not None else 'NA'}] "
+                            f"[call={x.get('call', 'undetermined')}] [library={s['sra']}]")
+                    body = "\n".join(x["seq"][i:i + 70] for i in range(0, len(x["seq"]), 70)) + "\n"
+                    both.write(f">{lab}_block{k}_{side} {head}\n{body}")
+                    if x.get("call") == "NUMT":
+                        numt.write(f">{lab}_numt{k} {head}\n{body}")
+
+
 def numt_table(samples) -> pd.DataFrame:
     rows = []
     for s in samples:
@@ -147,7 +180,8 @@ def numt_table(samples) -> pd.DataFrame:
         if r.blast is not None:
             for x in r.blast.itertuples():
                 rows.append((lab, "nuclear_blast", min(x.mito_start, x.mito_end), max(x.mito_start, x.mito_end),
-                             f"{x.nuclear_contig}; {x.pident:.1f}% id; {x.length} bp"))
+                             f"{x.nuclear_contig}:{min(x.sstart, x.send)}-{max(x.sstart, x.send)}; {x.pident:.1f}% id; "
+                             f"{x.length} bp"))
     return pd.DataFrame(rows, columns=["sample", "evidence", "start", "end", "detail"])
 
 
@@ -200,7 +234,7 @@ def main(argv=None) -> int:
             "sd_depth", "min_depth", "max_depth", "cv", "pct_ge1", "pct_ge10", "pct_ge30", "pct_ge100", "uniformity_0.2x",
             "junction_reads", "circular_support", "n_gaps", "gap_bp", "n_alignments", "median_divergence",
             "n_heteroplasmy", "n_numt_sites", "n_linked_haplotype", "n_artifact_sites", "n_unsupported_bases", "n_consensus_mismatch", "n_numt_regions_reads",
-            "n_breakpoints", "n_numt_blast", "nuclear_genome", "numt_blocks", "n_possible_mixture", "mixture_maf_median", "n_spikes",
+            "n_breakpoints", "n_numt_blast", "nuclear_genome", "numt_blocks", "n_numt_haplotypes", "n_possible_mixture", "mixture_maf_median", "n_spikes",
             "spike_bp", "spike_max_fold", "spike_adapter", "mean_depth_no_spike"] + EXTRA_STATS
     summ = pd.DataFrame([s["summary"] for s in samples]).reindex(columns=cols)
     summ.to_csv(out / "summary.tsv", sep="\t", index=False)
@@ -212,6 +246,7 @@ def main(argv=None) -> int:
                       [pd.DataFrame()], ignore_index=True)
     sites.to_csv(out / "heteroplasmy_sites.tsv", sep="\t", index=False)
     numt_table(samples).to_csv(out / "numt_candidates.tsv", sep="\t", index=False)
+    write_numt_fasta(samples, out / "numt_haplotypes.fasta", out / "block_haplotypes.fasta")
     pd.concat([s["res"].windows.assign(sample=s["summary"]["label"]) for s in samples] or [pd.DataFrame()]).to_csv(
         out / "coverage_windows.tsv", sep="\t", index=False)
     overview = None

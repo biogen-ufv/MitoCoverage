@@ -1,4 +1,4 @@
-<tool id="mitocoverage" name="MitoCoverage" version="0.8.1" profile="22.05">
+<tool id="mitocoverage" name="MitoCoverage" version="0.9.0" profile="22.05">
     <description>Coverage of assembled mitogenomes by their SRA reads, NUMTs and heteroplasmy</description>
     <requirements>
         <!-- single pre-built environment: /tool_deps/_conda/envs/__mitocoverage_deps@1.0
@@ -49,6 +49,8 @@
         && cp out/numt_candidates.tsv '$numts'
         && cp out/coverage_windows.tsv '$windows'
         && cp out/details.zip '$details'
+        && cp out/numt_haplotypes.fasta '$numt_haps'
+        && cp out/block_haplotypes.fasta '$block_haps'
     ]]></command>
     <inputs>
         <param name="genomes" type="data" format="fasta" label="Multi-FASTA with the mitogenomes"
@@ -96,6 +98,8 @@
         <data name="spikes" format="tabular" label="MitoCoverage: depth spikes"/>
         <data name="windows" format="tabular" label="MitoCoverage: coverage and divergence per window"/>
         <data name="details" format="zip" label="MitoCoverage: figures and per-position depth"/>
+        <data name="numt_haps" format="fasta" label="MitoCoverage: NUMTs from the reads (FASTA, for NumtTrace)"/>
+        <data name="block_haps" format="fasta" label="MitoCoverage: both haplotypes of each linked block (FASTA)"/>
         <collection name="mito_reads_out" type="list" label="MitoCoverage: reads on the mitogenome (mtDNA + NUMT)">
             <filter>mito_reads</filter>
             <discover_datasets pattern="(?P&lt;designation&gt;.+)\.fastq\.gz" directory="out/mito_reads" format="fastqsanger.gz"/>
@@ -135,8 +139,17 @@ e.g. one the assembler took from a NUMT). The table has the sample and the genom
 
 **With NumtTrace**: the sites table goes into NumtTrace *screen* ("MitoCoverage sites"): each NUMT-derived base NumtTrace finds
 in a mitogenome is checked against the reads of its own library. The optional read collection goes into NumtTrace *parse*
-or *screen* as reads. Nuclear genomes are kept in a folder shared with NumtTrace (one download serves both; a genome already
-there is preferred).
+or *screen* as reads. The NUMTs from the reads (FASTA) go into NumtTrace *search* (are they in related species?), *screen*
+(known NUMTs), *pan-NUMT* (the species is read from each header) and *parse*. Nuclear genomes are kept in a folder shared
+with NumtTrace (one download serves both; a genome already there is preferred).
+
+**NUMTs from the reads**: each linked block (minor alleles that travel together on the same reads) has two sequences, the
+consensus of the reads with its minor alleles and of those with its major alleles. With the species' nuclear genome, the
+NUMT is the one closer to a nuclear copy than to the mitochondrion (the mitogenome, or contigs of the assembly that are the
+mitogenome itself), while the other is not; it goes to "NUMTs from the reads". When NUMT reads outnumber the mtDNA ones
+(a high-copy NUMT array), the NUMT is the major allele. Both sequences of every block, with the call (NUMT, mtDNA or
+undetermined, e.g. without a nuclear genome), are in the second FASTA. Contigs of the assembly that are the mitogenome
+itself are left out of the nuclear BLAST hits.
 
 **Limitations**: without a nuclear genome (none available for the species), recent NUMTs (<2% divergence) cannot be told apart from heteroplasmy;
 with ONT reads heteroplasmy is only reliable at high frequencies. Libraries with few reads or that were not sequenced
